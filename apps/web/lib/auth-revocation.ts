@@ -9,9 +9,9 @@ import { AuthError, requireAuthDetailed, type VerifiedToken } from '@/lib/auth';
  * revoked on one backend and live on the other.
  *   1. Per-token: SHA-256 of the token, written on logout.
  *   2. Revoke-all: `all:<userId>`, written on password change and admin revoke;
- *      any token issued before it is dead.
- * The iat comparison truncates to whole seconds, or first login (which
- * re-signs ~200ms after revoking) would be born revoked.
+ *      password changes keep whole-second compatibility for first login.
+ * An email change revokes at millisecond precision, including legacy sessions
+ * issued at the beginning of the same second.
  */
 
 function hashToken(token: string): string {
@@ -81,7 +81,7 @@ export async function checkRevocation(
   const now = new Date();
 
   let exact: { id: string } | null;
-  let revokeAll: { createdAt: Date } | null;
+  let revokeAll: { createdAt: Date; reason: string } | null;
   try {
     [exact, revokeAll] = await Promise.all([
       prisma.tokenBlacklist.findFirst({
@@ -91,7 +91,7 @@ export async function checkRevocation(
       prisma.tokenBlacklist.findFirst({
         where: { tokenHash: revocationMarker(userId), expiresAt: { gt: now } },
         orderBy: { createdAt: 'desc' },
-        select: { createdAt: true },
+        select: { createdAt: true, reason: true },
       }),
     ]);
   } catch (err) {
@@ -102,9 +102,11 @@ export async function checkRevocation(
 
   if (exact) return { revoked: true, reason: 'token_revoked' };
 
-  if (revokeAll && typeof issuedAt === 'number'
-      && issuedBeforeRevocation(issuedAt, revokeAll.createdAt)) {
-    return { revoked: true, reason: 'all_tokens_revoked' };
+  if (revokeAll && typeof issuedAt === 'number') {
+    const revoked = revokeAll.reason === 'email_change'
+      ? Math.round(issuedAt * 1000) <= revokeAll.createdAt.getTime()
+      : issuedBeforeRevocation(issuedAt, revokeAll.createdAt);
+    if (revoked) return { revoked: true, reason: 'all_tokens_revoked' };
   }
 
   return { revoked: false };

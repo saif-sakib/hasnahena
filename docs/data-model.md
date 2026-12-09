@@ -39,7 +39,7 @@
 | `GalleryItem` → `gallery_items` | public photos | sequence |
 | `PasswordResetToken`, `TokenBlacklist`, `RateLimit` | reset secrets, revoked tokens, lockout counters | — |
 
-`PasswordResetToken` stores **no secrets**: `tokenHash = sha256(secret)` and `scope` is `reset`, `first-login` or `pwd-change:<userId>` ([ADR-031](decisions.md)), unique on the pair (six-digit codes collide). `mustChangePassword` is not a column — it is `EXISTS` over an unused `first-login` row.
+`PasswordResetToken` stores hashes of secrets. Scopes are `reset`, `first-login`, `pwd-change:<userId>` and `email-change:<userId>`. The `(scope, tokenHash)` pair is unique. A reset link is valid for the member whose current email and phone match the link. The email change challenge binds the codes to the session, the account's current credentials and the proposed email. The existing security cleanup removes expired email change challenges. `mustChangePassword` is derived from the presence of an unused `first-login` row. [ADR-031](decisions.md)
 
 ## Enums
 

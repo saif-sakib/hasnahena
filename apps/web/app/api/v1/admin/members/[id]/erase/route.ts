@@ -64,8 +64,6 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
         // Names the folder holding their identity documents.
         formNumber: true,
         avatarUrl: true,
-        email: true,
-        phone: true,
       },
     });
     if (!member) {
@@ -117,12 +115,17 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     const anonymise = references > 0;
 
     await prisma.$transaction(async (tx) => {
-      // Keyed by contact, so no cascade reaches them.
+      // Serialize erasure with profile writes and use the contact details
+      // that are current under the lock.
+      const [contact] = await tx.$queryRaw<{ email: string | null; phone: string }[]>`
+        SELECT email, phone FROM users WHERE id = ${id} FOR UPDATE
+      `;
+      if (!contact) return;
       await tx.passwordResetToken.deleteMany({
         where: {
           OR: [
-            ...(member.email ? [{ email: member.email }] : []),
-            ...(member.phone ? [{ phone: member.phone }] : []),
+            ...(contact.email ? [{ email: contact.email }] : []),
+            { phone: contact.phone },
           ],
         },
       });

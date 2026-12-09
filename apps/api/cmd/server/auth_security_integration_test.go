@@ -35,13 +35,18 @@ import (
 // without one every identifier gets the same 503 and the oracle test is vacuous.
 func securityRouter(t *testing.T) (chi.Router, *int) {
 	t.Helper()
-
 	sent := 0
-	brevo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	router := routerWithEmailStub(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		sent++
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"messageId":"stub"}`))
 	}))
+	return router, &sent
+}
+
+func routerWithEmailStub(t *testing.T, handler http.Handler) chi.Router {
+	t.Helper()
+	brevo := httptest.NewServer(handler)
 	t.Cleanup(brevo.Close)
 
 	userRepo := repositories.NewUserRepository(testPool)
@@ -61,7 +66,7 @@ func securityRouter(t *testing.T) (chi.Router, *int) {
 		db:              testPool,
 		emailConfigured: func() bool { return true },
 	})
-	return r, &sent
+	return r
 }
 
 // call sends one request, with control over the caller's address — which is
@@ -359,7 +364,7 @@ func TestALoggedInPasswordChangeEndsEverySession(t *testing.T) {
 // WO-87 — one reset, one account
 // ---------------------------------------------------------------------------
 
-// A token whose email and phone now belong to two rows resets only its owner.
+// A reset link needs the same email and phone on one row.
 func TestAPasswordResetTouchesOnlyTheTokensOwner(t *testing.T) {
 	if testPool == nil {
 		t.Skip("TEST_DATABASE_URL not set")
@@ -370,11 +375,19 @@ func TestAPasswordResetTouchesOnlyTheTokensOwner(t *testing.T) {
 	stranger := seedAuthUser(t, "bx-split-stranger", "bx-split-stranger@blockx.test", "01977700021", "Correct-Horse-2", "ACTIVE")
 	before := passwordHashOf(t, stranger)
 
-	// The token's email belongs to one row and its phone to another.
+	ownerBefore := passwordHashOf(t, owner)
+	// This is what a stale token would look like if its email were reassigned.
 	issueResetLink(t, "bx-split-secret", "bx-split-owner@blockx.test", "01977700021")
 
 	rec := call(t, r, http.MethodPost, "/v1/auth/reset-password", "", "",
 		map[string]string{"token": "bx-split-secret", "password": "Brand-New-Pass-9"})
+	if rec.Code != http.StatusBadRequest || passwordHashOf(t, owner) != ownerBefore || passwordHashOf(t, stranger) != before {
+		t.Fatalf("a link with mismatched contacts must fail without a password write: %d %s", rec.Code, rec.Body.String())
+	}
+
+	issueResetLink(t, "bx-matching-secret", "bx-split-owner@blockx.test", "01977700020")
+	rec = call(t, r, http.MethodPost, "/v1/auth/reset-password", "", "",
+		map[string]string{"token": "bx-matching-secret", "password": "Brand-New-Pass-9"})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("reset failed: %d %s", rec.Code, rec.Body.String())
 	}

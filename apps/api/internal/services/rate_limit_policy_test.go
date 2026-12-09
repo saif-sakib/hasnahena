@@ -133,6 +133,7 @@ var rateLimitMethods = map[string]bool{
 	"CheckRateLimit":      true,
 	"RecordFailedAttempt": true,
 	"RecordAttempt":       true,
+	"TakeRateLimit":       true,
 	"ClearRateLimit":      true,
 }
 

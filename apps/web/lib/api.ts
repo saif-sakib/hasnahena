@@ -24,6 +24,12 @@ export function getAccessToken(): string | null {
   return getValidatedClientToken();
 }
 
+export class ApiRequestError extends Error {
+  constructor(message: string, readonly status: number, readonly code?: string) {
+    super(message);
+  }
+}
+
 async function parsePayload(response: Response): Promise<any> {
   try {
     return await response.json();
@@ -46,10 +52,10 @@ async function apiRequest<T>(path: string, method: 'GET' | 'POST' | 'PUT' | 'PAT
 
   const payload = await parsePayload(response);
   if (response.status === 401) {
-    throw new Error('Unauthorized');
+    throw new ApiRequestError('Unauthorized', response.status, payload?.error?.code);
   }
   if (!response.ok || !payload?.success) {
-    throw new Error(payload?.error?.message || 'Request failed');
+    throw new ApiRequestError(payload?.error?.message || 'Request failed', response.status, payload?.error?.code);
   }
 
   return payload.data as T;

@@ -27,11 +27,11 @@ const sha256 = (v: string) => crypto.createHash('sha256').update(v).digest('hex'
 const future = () => Math.floor(Date.now() / 1000) + 3600;
 
 /** Answer the two queries by which key they ask for. */
-function blacklist({ exact = false, revokeAllAt = null as Date | null }) {
+function blacklist({ exact = false, revokeAllAt = null as Date | null, reason = 'password_change' }) {
   findFirst.mockImplementation((args: { where: { tokenHash: string } }) => {
     const key = args.where.tokenHash;
     if (typeof key === 'string' && key.startsWith('all:')) {
-      return Promise.resolve(revokeAllAt ? { createdAt: revokeAllAt } : null);
+      return Promise.resolve(revokeAllAt ? { createdAt: revokeAllAt, reason } : null);
     }
     return Promise.resolve(exact ? { id: 'row-1' } : null);
   });
@@ -86,6 +86,19 @@ describe('checkRevocation', () => {
     const issuedAt = Math.floor(revokedAt.getTime() / 1000) + 60;
     blacklist({ revokeAllAt: revokedAt });
     expect(await checkRevocation('tok', 'user-1', issuedAt)).toEqual({ revoked: false });
+  });
+
+  it('revokes pre-change sessions within the same second as an email change', async () => {
+    const revokedAt = new Date('2026-08-17T10:00:00.750Z');
+    const second = Math.floor(revokedAt.getTime() / 1000);
+    blacklist({ revokeAllAt: revokedAt, reason: 'email_change' });
+    expect(await checkRevocation('old', 'user-1', second)).toEqual({
+      revoked: true, reason: 'all_tokens_revoked',
+    });
+    expect(await checkRevocation('old-fractional', 'user-1', second + 0.749)).toEqual({
+      revoked: true, reason: 'all_tokens_revoked',
+    });
+    expect(await checkRevocation('new', 'user-1', second + 0.751)).toEqual({ revoked: false });
   });
 
   it('scopes the revoke-all marker to the user it belongs to', async () => {

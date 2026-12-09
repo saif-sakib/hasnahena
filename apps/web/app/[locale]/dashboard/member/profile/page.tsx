@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
+import type { MaritalStatus } from '@prisma/client';
 import { useTranslations, useLocale } from 'next-intl';
 import {
   User,
@@ -17,6 +18,11 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { AvatarUpload } from '@/components/ui/avatar-upload';
+import {
+  MEMBER_PROFILE_PATH,
+  MemberProfileEditForm,
+  type MemberProfileAddress,
+} from '@/components/dashboard/member-profile-edit-form';
 import { apiGet } from '@/lib/api';
 import { useApi, useRedirectOnUnauthorized } from '@/lib/use-api';
 import { formatCurrency } from '@/lib/utils';
@@ -38,22 +44,10 @@ interface UserProfile {
   email?: string;
   nidNumber: string;
   dateOfBirth: string;
-  maritalStatus: 'UNMARRIED' | 'MARRIED';
+  maritalStatus: MaritalStatus;
   gender: 'MALE' | 'FEMALE';
-  permanentAddress: {
-    houseNo: string;
-    village: string;
-    union: string;
-    policeStation: string;
-    district: string;
-  };
-  presentAddress: {
-    houseNo: string;
-    village: string;
-    union: string;
-    policeStation: string;
-    district: string;
-  };
+  permanentAddress: MemberProfileAddress;
+  presentAddress: MemberProfileAddress;
   memberSince: string;
   status: 'ACTIVE' | 'PENDING' | 'SUSPENDED';
   avatarUrl?: string;
@@ -79,16 +73,21 @@ interface MemberTransaction {
 // Module scope, so they are stable identities.
 const emptyAddress: UserProfile['permanentAddress'] = {
   houseNo: '',
+  roadNo: '',
   village: '',
   union: '',
   policeStation: '',
   district: '',
 };
 
+const addressKinds = ['permanentAddress', 'presentAddress'] as const;
+
 export default function ProfilePage() {
   const t = useTranslations('dashboard');
+  const editT = useTranslations('dashboard.profileEdit');
   const locale = useLocale();
   const [showPasswordModal, setShowPasswordModal] = useState(false);
+  const [editing, setEditing] = useState<'name' | 'maritalStatus' | 'email' | (typeof addressKinds)[number] | null>(null);
 
   // WO-27 — SWR, not an effect. See lib/use-api.ts.
   const {
@@ -104,7 +103,7 @@ export default function ProfilePage() {
       hasActiveLoan?: boolean;
       isGuarantor?: boolean;
     };
-  }>('/v1/dashboard/member/profile');
+  }>(MEMBER_PROFILE_PATH);
   useRedirectOnUnauthorized(loadError);
 
   const profile = useMemo<UserProfile>(() => {
@@ -121,13 +120,23 @@ export default function ProfilePage() {
       dateOfBirth: p?.dateOfBirth ?? '',
       maritalStatus: p?.maritalStatus ?? 'UNMARRIED',
       gender: p?.gender === 'FEMALE' ? 'FEMALE' : 'MALE',
-      permanentAddress: p?.permanentAddress ?? emptyAddress,
-      presentAddress: p?.presentAddress ?? emptyAddress,
+      permanentAddress: { ...emptyAddress, ...p?.permanentAddress },
+      presentAddress: { ...emptyAddress, ...p?.presentAddress },
       memberSince: p?.memberSince ?? '',
       status: p?.status === 'ACTIVE' ? 'ACTIVE' : p?.status === 'SUSPENDED' ? 'SUSPENDED' : 'PENDING',
       avatarUrl: p?.avatarUrl ?? undefined,
     };
   }, [profileData]);
+
+  const displayName = locale === 'bn' ? profile.nameBn || profile.nameEn : profile.nameEn || profile.nameBn;
+  const canEdit = profile.status === 'ACTIVE';
+  const hasCurrentEmail = Boolean(profile.email?.includes('@'));
+  const closeEditor = () => setEditing(null);
+  const refreshEdits = () => {
+    if (editing === 'name') window.dispatchEvent(new Event('auth-change'));
+    void refresh();
+    closeEditor();
+  };
 
   // Read-only until FR-06 (T-18) gives the nominee an endpoint that writes it.
   const nominee = useMemo<Nominee>(() => {
@@ -168,7 +177,7 @@ export default function ProfilePage() {
   };
 
   const formatAddress = (addr: UserProfile['permanentAddress']) => {
-    return [addr.houseNo, addr.village, addr.union, addr.policeStation, addr.district]
+    return [addr.houseNo, addr.roadNo, addr.village, addr.union, addr.policeStation, addr.district]
       .map((part) => part.trim())
       .filter(Boolean)
       .join(', ');
@@ -272,7 +281,7 @@ export default function ProfilePage() {
             <div className="h-24 w-24 rounded-full bg-white/20 flex items-center justify-center text-white text-4xl font-bold border-4 border-white/30">
               <AvatarUpload
                 currentAvatarUrl={profile.avatarUrl}
-                userName={locale === 'bn' ? profile.nameBn || profile.nameEn : profile.nameEn || profile.nameBn}
+                userName={displayName}
                 size="lg"
                 editable
                 // The upload has already written the new URL server-side, so
@@ -282,8 +291,8 @@ export default function ProfilePage() {
                 }}
               />
             </div>
-            <div className="text-center sm:text-left text-white flex-1">
-              <h2 className="text-2xl font-bold">{locale === 'bn' ? profile.nameBn : profile.nameEn}</h2>
+            <div className="min-w-0 text-center sm:text-left text-white flex-1">
+              <h2 className="text-2xl font-bold break-words">{displayName}</h2>
               <p className="opacity-90">{profile.accountNo}</p>
               <div className="mt-2 flex flex-wrap gap-2 justify-center sm:justify-start">
                 <span className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-sm ${
@@ -320,7 +329,12 @@ export default function ProfilePage() {
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1">
               <p className="text-sm text-muted-foreground">{t('fullName')}</p>
-              <p className="font-medium">{locale === 'bn' ? profile.nameBn : profile.nameEn}</p>
+              <p className="font-medium break-words">{displayName}</p>
+              {canEdit && editing !== 'name' && (
+                <Button variant="outline" size="sm" onClick={() => setEditing('name')} disabled={editing !== null}>
+                  {editT('editName')}
+                </Button>
+              )}
             </div>
             <div className="space-y-1">
               <p className="text-sm text-muted-foreground">{t('fatherName')}</p>
@@ -336,17 +350,32 @@ export default function ProfilePage() {
             </div>
             <div className="space-y-1">
               <p className="text-sm text-muted-foreground">{t('maritalStatus')}</p>
-              <p className="font-medium">
-                {profile.maritalStatus === 'MARRIED'
-                  ? locale === 'bn' ? 'বিবাহিত' : 'Married'
-                  : locale === 'bn' ? 'অবিবাহিত' : 'Unmarried'}
-              </p>
+              <p className="font-medium">{t(`maritalStatuses.${profile.maritalStatus}`)}</p>
+              {canEdit && editing !== 'maritalStatus' && (
+                <Button variant="outline" size="sm" onClick={() => setEditing('maritalStatus')} disabled={editing !== null}>
+                  {editT('editMaritalStatus')}
+                </Button>
+              )}
             </div>
             <div className="space-y-1">
               <p className="text-sm text-muted-foreground">{t('nidNumber')}</p>
               <p className="font-medium">{profile.nidNumber}</p>
             </div>
           </div>
+          {editing === 'name' && (
+            <MemberProfileEditForm
+              edit={{ kind: 'name', nameEn: profile.nameEn, nameBn: profile.nameBn }}
+              onCancel={closeEditor}
+              onSaved={refreshEdits}
+            />
+          )}
+          {editing === 'maritalStatus' && (
+            <MemberProfileEditForm
+              edit={{ kind: 'maritalStatus', value: profile.maritalStatus }}
+              onCancel={closeEditor}
+              onSaved={refreshEdits}
+            />
+          )}
 
           <div className="pt-4 border-t">
             <h4 className="text-sm font-semibold mb-3 flex items-center gap-2">
@@ -358,13 +387,25 @@ export default function ProfilePage() {
                 <p className="text-sm text-muted-foreground">{t('phone')}</p>
                 <p className="font-medium">{profile.phone}</p>
               </div>
-              {profile.email && (
-                <div className="space-y-1">
-                  <p className="text-sm text-muted-foreground">{t('email')}</p>
-                  <p className="font-medium">{profile.email}</p>
-                </div>
-              )}
+              <div className="min-w-0 space-y-1">
+                <p className="text-sm text-muted-foreground">{t('email')}</p>
+                <p className="font-medium break-words">{hasCurrentEmail ? profile.email : editT('noEmail')}</p>
+                {canEdit && editing !== 'email' && (
+                  <Button variant="outline" size="sm" onClick={() => setEditing('email')} disabled={editing !== null}>
+                    {editT(hasCurrentEmail ? 'editEmail' : 'addEmail')}
+                  </Button>
+                )}
+              </div>
             </div>
+            {editing === 'email' && (
+              <div className="mt-4">
+                <MemberProfileEditForm
+                  edit={{ kind: 'email', hasCurrentEmail }}
+                  onCancel={closeEditor}
+                  onSaved={refreshEdits}
+                />
+              </div>
+            )}
           </div>
 
           <div className="pt-4 border-t">
@@ -373,15 +414,27 @@ export default function ProfilePage() {
               {t('address')}
             </h4>
             <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-1">
-                <p className="text-sm text-muted-foreground">{t('permanentAddress')}</p>
-                <p className="font-medium">{formatAddress(profile.permanentAddress)}</p>
-              </div>
-              <div className="space-y-1">
-                <p className="text-sm text-muted-foreground">{t('presentAddress')}</p>
-                <p className="font-medium">{formatAddress(profile.presentAddress)}</p>
-              </div>
+              {addressKinds.map((kind) => (
+                <div key={kind} className="min-w-0 space-y-1">
+                  <p className="text-sm text-muted-foreground">{t(kind)}</p>
+                  <p className="font-medium break-words">{formatAddress(profile[kind]) || editT('noAddress')}</p>
+                  {canEdit && editing !== kind && (
+                    <Button variant="outline" size="sm" aria-label={editT(kind)} onClick={() => setEditing(kind)} disabled={editing !== null}>
+                      {editT('editAddress')}
+                    </Button>
+                  )}
+                </div>
+              ))}
             </div>
+            {(editing === 'permanentAddress' || editing === 'presentAddress') && (
+              <div className="mt-4">
+                <MemberProfileEditForm
+                  edit={{ kind: editing, address: profile[editing] }}
+                  onCancel={closeEditor}
+                  onSaved={refreshEdits}
+                />
+              </div>
+            )}
           </div>
         </CardContent>
       </Card>

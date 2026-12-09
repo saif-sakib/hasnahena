@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/crypto/bcrypt"
 
@@ -42,13 +43,7 @@ func (r *UserRepository) FindByIdentifier(ctx context.Context, identifier string
 			role::text,
 			status::text,
 			"nameEn",
-			EXISTS(
-				SELECT 1
-				FROM password_reset_tokens prt
-				WHERE (prt.email = users.email OR prt.phone = users.phone)
-				  AND prt.scope = 'first-login'
-				  AND prt."usedAt" IS NULL
-			) AS must_change_password
+			` + mustChangePasswordSQL + ` AS must_change_password
 		FROM users
 		WHERE (lower(COALESCE(email, '')) = lower($1) OR phone = $1)
 		  AND NOT (` + RejectedApplicationSQL + `)
@@ -247,6 +242,12 @@ const (
 	ResetScopeFirstLogin = "first-login"
 )
 
+const mustChangePasswordSQL = `EXISTS (
+	SELECT 1 FROM password_reset_tokens prt
+	WHERE (prt.email = users.email OR prt.phone = users.phone)
+	  AND prt.scope = 'first-login' AND prt."usedAt" IS NULL
+)`
+
 // PasswordChangeScope buckets the signed-in password-change code. The user id
 // is in the scope so equal six-digit codes do not collide.
 func PasswordChangeScope(userID string) string {
@@ -273,12 +274,47 @@ type PasswordResetToken struct {
 	CreatedAt time.Time
 }
 
-// DeleteForgotPasswordTokens invalidates outstanding reset links. Scoped to
-// forgot-password rows so the first-login marker survives.
-func (r *UserRepository) DeleteForgotPasswordTokens(ctx context.Context, email, phone string) error {
-	query := `DELETE FROM password_reset_tokens WHERE scope = $1 AND (email = $2 OR phone = $3)`
-	_, err := r.db.Exec(ctx, query, ResetScopeForgotPassword, nilIfEmpty(email), nilIfEmpty(phone))
+// deleteForgotPasswordTokens invalidates reset links without clearing first login.
+func deleteForgotPasswordTokens(ctx context.Context, tx pgx.Tx, email, phone string) error {
+	_, err := tx.Exec(ctx, `DELETE FROM password_reset_tokens WHERE scope = $1 AND (email = $2 OR phone = $3)`,
+		ResetScopeForgotPassword, nilIfEmpty(email), nilIfEmpty(phone))
 	return err
+}
+
+// FindPasswordResetUser requires the same pair that received the link. A
+// released email must never route a link to its new owner.
+func (r *UserRepository) FindPasswordResetUser(ctx context.Context, email, phone string) (string, error) {
+	var id string
+	err := r.db.QueryRow(ctx, `
+		SELECT id FROM users WHERE email = $1 AND phone = $2
+		  AND NOT (`+RejectedApplicationSQL+`)
+	`, email, phone).Scan(&id)
+	return id, err
+}
+
+// ReplaceForgotPasswordToken serializes link issuance with recovery email changes.
+// The address used to send the link must still belong to the account we looked up.
+func (r *UserRepository) ReplaceForgotPasswordToken(ctx context.Context, userID, email, phone, secret string, expiresAt time.Time) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // rollback after a successful commit is a no-op
+
+	var id string
+	if err := tx.QueryRow(ctx, `
+		SELECT id FROM users WHERE id = $1 AND email = $2 AND phone = $3
+		  AND NOT (`+RejectedApplicationSQL+`) FOR UPDATE`,
+		userID, email, phone).Scan(&id); err != nil {
+		return err
+	}
+	if err := deleteForgotPasswordTokens(ctx, tx, email, phone); err != nil {
+		return err
+	}
+	if _, err := createResetToken(ctx, tx, ResetScopeForgotPassword, secret, email, phone, expiresAt); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // DeleteResetTokensByScope drops every secret in one scope. The password-change
@@ -295,12 +331,19 @@ func (r *UserRepository) DeleteResetTokensByScope(ctx context.Context, scope str
 }
 
 func (r *UserRepository) CreateResetToken(ctx context.Context, scope, secret, email, phone string, expiresAt time.Time) error {
+	_, err := createResetToken(ctx, r.db, scope, secret, email, phone, expiresAt)
+	return err
+}
+
+func createResetToken(ctx context.Context, db interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, scope, secret, email, phone string, expiresAt time.Time) (string, error) {
 	scope = strings.TrimSpace(scope)
 	if scope == "" {
-		return fmt.Errorf("token scope is required")
+		return "", fmt.Errorf("token scope is required")
 	}
 	if secret == "" {
-		return fmt.Errorf("token secret is required")
+		return "", fmt.Errorf("token secret is required")
 	}
 
 	query := `
@@ -309,13 +352,13 @@ func (r *UserRepository) CreateResetToken(ctx context.Context, scope, secret, em
 	`
 	idBytes := make([]byte, 12)
 	if _, err := rand.Read(idBytes); err != nil {
-		return err
+		return "", err
 	}
 	id := hex.EncodeToString(idBytes)
 
-	_, err := r.db.Exec(ctx, query, id, scope, hashResetSecret(secret),
-		nilIfEmpty(email), nilIfEmpty(phone), expiresAt, time.Now())
-	return err
+	_, err := db.Exec(ctx, query, id, scope, hashResetSecret(secret),
+		nilIfEmpty(email), nilIfEmpty(phone), expiresAt, time.Now().UTC())
+	return id, err
 }
 
 // GetResetToken finds an unused, unexpired secret in one scope, by its hash.
@@ -366,7 +409,7 @@ var ErrPasswordUpdateRowCount = errors.New("password update did not affect exact
 // JWT_EXPIRY_SECONDS so a marker never expires before the tokens it kills (WO-85).
 const revokeAllUserTokensSQL = `
 	INSERT INTO token_blacklist (id, "tokenHash", "userId", reason, "expiresAt", "createdAt")
-	VALUES (gen_random_uuid()::text, $1, $2, $3, NOW() + make_interval(secs => $4), NOW())
+	VALUES (gen_random_uuid()::text, $1, $2, $3, clock_timestamp() + make_interval(secs => $4), clock_timestamp())
 	ON CONFLICT ("tokenHash") DO UPDATE SET
 		reason = EXCLUDED.reason,
 		"expiresAt" = EXCLUDED."expiresAt",
@@ -378,6 +421,8 @@ func TokenRevocationMarker(userID string) string {
 	return "all:" + userID
 }
 
+const EmailChangeRevocationReason = "email_change"
+
 // RevokeAllUserTokens ends every session. It lives here, not in SecurityService,
 // so it can share a password change's transaction (ADR-031).
 func (r *UserRepository) RevokeAllUserTokens(ctx context.Context, userID, reason string, ttl time.Duration) error {
@@ -385,8 +430,7 @@ func (r *UserRepository) RevokeAllUserTokens(ctx context.Context, userID, reason
 	return err
 }
 
-// ErrResetTokenAlreadyUsed: the link was spent between validation and write.
-var ErrResetTokenAlreadyUsed = errors.New("reset token has already been used")
+var ErrResetTokenNoLongerValid = errors.New("reset token is no longer valid for this account")
 
 // CompletePasswordReset spends the link, writes the hash, retires the
 // first-login marker and revokes every session — in ONE transaction (WO-85).
@@ -409,14 +453,34 @@ func (r *UserRepository) CompletePasswordReset(
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // rollback after a successful commit is a no-op
 
-	spent, err := tx.Exec(ctx,
-		`UPDATE password_reset_tokens SET "usedAt" = NOW() WHERE id = $1 AND "usedAt" IS NULL`,
-		resetTokenID)
+	// Lock the user before touching the token, in the same order as an email
+	// change. A link delivered to a former address must never reset this user.
+	var email *string
+	var phone string
+	var rejected bool
+	err = tx.QueryRow(ctx, `
+		SELECT email, phone, (`+RejectedApplicationSQL+`) FROM users WHERE id = $1 FOR UPDATE
+	`, userID).Scan(&email, &phone, &rejected)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrPasswordUpdateRowCount
+	}
+	if err != nil {
+		return err
+	}
+	if rejected {
+		return ErrResetTokenNoLongerValid
+	}
+
+	spent, err := tx.Exec(ctx, `
+		UPDATE password_reset_tokens SET "usedAt" = NOW()
+		WHERE id = $1 AND scope = $2 AND email = $3 AND phone = $4
+		  AND "usedAt" IS NULL AND "expiresAt" > clock_timestamp()
+	`, resetTokenID, ResetScopeForgotPassword, email, phone)
 	if err != nil {
 		return err
 	}
 	if spent.RowsAffected() != 1 {
-		return ErrResetTokenAlreadyUsed
+		return ErrResetTokenNoLongerValid
 	}
 
 	tag, err := tx.Exec(ctx,

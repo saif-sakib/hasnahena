@@ -216,11 +216,28 @@ func TestAResetLinkIsSpentExactlyOnce(t *testing.T) {
 		t.Fatalf("first reset: %v", err)
 	}
 	err := repo.CompletePasswordReset(ctx, user, "$2a$10$second", tokenID, testRevocationTTL)
-	if !errors.Is(err, ErrResetTokenAlreadyUsed) {
-		t.Fatalf("second reset err = %v, want ErrResetTokenAlreadyUsed", err)
+	if !errors.Is(err, ErrResetTokenNoLongerValid) {
+		t.Fatalf("second reset err = %v, want ErrResetTokenNoLongerValid", err)
 	}
 	if got := passwordHashOf(t, user); got != "$2a$10$first" {
 		t.Errorf("password hash = %q, want the one the first reset wrote", got)
+	}
+}
+
+// The HTTP service may have resolved the owner before an email change committed.
+func TestPasswordResetRechecksEmailWhenSpendingLink(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	user := seedMember(t, "profile-reset-race", "ACC-KH-86005", 0)
+	tokenID := resetTokenIDFor(t, repo, user, "profile-reset-race-secret")
+	originalHash := passwordHashOf(t, user)
+
+	if _, err := testPool.Exec(ctx, `UPDATE users SET email = $2 WHERE id = $1`, user, "profile-recovery@integration.test"); err != nil {
+		t.Fatal(err)
+	}
+	err := repo.CompletePasswordReset(ctx, user, "$2a$10$replacement", tokenID, testRevocationTTL)
+	if !errors.Is(err, ErrResetTokenNoLongerValid) || passwordHashOf(t, user) != originalHash {
+		t.Fatalf("stale reset was not refused without a password write: %v", err)
 	}
 }
 
@@ -249,7 +266,7 @@ func TestTheFirstLoginMarkerSurvivesARequestAndDiesWithTheReset(t *testing.T) {
 		t.Fatal("mustChangePassword is false with an unused first-login marker planted")
 	}
 
-	if err := repo.DeleteForgotPasswordTokens(ctx, email, phone); err != nil {
+	if err := repo.ReplaceForgotPasswordToken(ctx, user, email, phone, "replacement-secret", time.Now().Add(time.Minute)); err != nil {
 		t.Fatalf("clear previous reset links: %v", err)
 	}
 	if !mustChange() {

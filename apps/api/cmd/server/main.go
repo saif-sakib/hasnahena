@@ -338,6 +338,9 @@ func mountRoutes(r chi.Router, d routerDeps) {
 			dashboard.Post("/member/requests/deposit", dashboardHandler.MemberCreateDepositRequest)
 			dashboard.Post("/member/requests/loan-repayment", dashboardHandler.MemberCreateLoanRepaymentRequest)
 			dashboard.Get("/member/profile", dashboardHandler.MemberProfile)
+			dashboard.Patch("/member/profile", dashboardHandler.UpdateMemberProfile)
+			dashboard.Post("/member/profile/email/request-code", dashboardHandler.RequestMemberEmailChange)
+			dashboard.Post("/member/profile/email/confirm", dashboardHandler.ConfirmMemberEmailChange)
 
 			// Worker routes
 			dashboard.Get("/worker", dashboardHandler.WorkerDashboard)
@@ -445,7 +448,7 @@ func waitForShutdown(
 
 }
 
-// startCleanupLoop sweeps expired token_blacklist and rate_limits rows (RUN-06).
+// startCleanupLoop sweeps expired revocations, email challenges and rate limits.
 func startCleanupLoop(ctx context.Context, security *services.SecurityService, interval time.Duration) {
 	if interval <= 0 {
 		slog.Warn("cleanup loop disabled", "interval", interval.String())
@@ -462,13 +465,18 @@ func startCleanupLoop(ctx context.Context, security *services.SecurityService, i
 			slog.Error("token blacklist cleanup failed", "error", err)
 		}
 
+		emailChanges, err := security.CleanupExpiredEmailChanges(sweepCtx)
+		if err != nil {
+			slog.Error("email change challenge cleanup failed", "error", err)
+		}
+
 		rateLimits, err := security.CleanupExpiredRateLimits(sweepCtx)
 		if err != nil {
 			slog.Error("rate limit cleanup failed", "error", err)
 		}
 
-		if tokens > 0 || rateLimits > 0 {
-			slog.Info("cleanup swept expired rows", "tokenBlacklist", tokens, "rateLimits", rateLimits)
+		if tokens > 0 || emailChanges > 0 || rateLimits > 0 {
+			slog.Info("cleanup swept expired rows", "tokenBlacklist", tokens, "emailChanges", emailChanges, "rateLimits", rateLimits)
 		}
 	}
 

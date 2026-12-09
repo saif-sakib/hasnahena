@@ -578,49 +578,23 @@ func (r *UserRepository) GetMemberProfile(ctx context.Context, userID string) (m
 		return nil, err
 	}
 
-	permAddress := map[string]interface{}{
-		"houseNo":       "",
-		"village":       "",
-		"union":         "",
-		"policeStation": "",
-		"district":      "",
-	}
-	presentAddress := map[string]interface{}{
-		"houseNo":       "",
-		"village":       "",
-		"union":         "",
-		"policeStation": "",
-		"district":      "",
-	}
-
 	const addrQuery = `
 		SELECT
-			COALESCE(pa."houseNo", ''), COALESCE(pa.village, ''), COALESCE(pa."union", ''), COALESCE(pa."policeStation", ''), COALESCE(pa.district, ''),
-			COALESCE(pra."houseNo", ''), COALESCE(pra.village, ''), COALESCE(pra."union", ''), COALESCE(pra."policeStation", ''), COALESCE(pra.district, '')
+			COALESCE(pa."houseNo", ''), COALESCE(pa."roadNo", ''), COALESCE(pa.village, ''),
+			COALESCE(pa."union", ''), COALESCE(pa."policeStation", ''), COALESCE(pa.district, ''),
+			COALESCE(pra."houseNo", ''), COALESCE(pra."roadNo", ''), COALESCE(pra.village, ''),
+			COALESCE(pra."union", ''), COALESCE(pra."policeStation", ''), COALESCE(pra.district, '')
 		FROM users u
 		LEFT JOIN addresses pa ON pa."userId" = u.id AND pa.type = 'PERMANENT'
-		LEFT JOIN addresses pra ON pra."userId" = u.id AND pra.type = 'PRESENT' 
+		LEFT JOIN addresses pra ON pra."userId" = u.id AND pra.type = 'PRESENT'
 		WHERE u.id = $1
 	`
-	var pHouse, pVillage, pUnion, pPs, pDistrict, prHouse, prVillage, prUnion, prPs, prDistrict string
+	var permAddress, presentAddress MemberProfileAddress
 	if err := r.db.QueryRow(ctx, addrQuery, userID).Scan(
-		&pHouse, &pVillage, &pUnion, &pPs, &pDistrict,
-		&prHouse, &prVillage, &prUnion, &prPs, &prDistrict,
-	); err == nil {
-		permAddress = map[string]interface{}{
-			"houseNo":       pHouse,
-			"village":       pVillage,
-			"union":         pUnion,
-			"policeStation": pPs,
-			"district":      pDistrict,
-		}
-		presentAddress = map[string]interface{}{
-			"houseNo":       prHouse,
-			"village":       prVillage,
-			"union":         prUnion,
-			"policeStation": prPs,
-			"district":      prDistrict,
-		}
+		&permAddress.HouseNo, &permAddress.RoadNo, &permAddress.Village, &permAddress.Union, &permAddress.PoliceStation, &permAddress.District,
+		&presentAddress.HouseNo, &presentAddress.RoadNo, &presentAddress.Village, &presentAddress.Union, &presentAddress.PoliceStation, &presentAddress.District,
+	); err != nil {
+		return nil, err
 	}
 
 	const nomineeQuery = `

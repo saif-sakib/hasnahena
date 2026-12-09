@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -111,6 +112,9 @@ func (s *AuthService) Login(ctx context.Context, identifier string, password str
 		return nil, limited
 	}
 
+	// A login that read credentials just before an email change is an older
+	// session even if bcrypt finishes after the change commits.
+	issuedAt := time.Now().UnixMilli()
 	user, err := s.users.FindByIdentifier(ctx, identifier)
 	if err != nil {
 		// A failed lookup (DB blip) is not a failed attempt.
@@ -142,14 +146,13 @@ func (s *AuthService) Login(ctx context.Context, identifier string, password str
 		}
 	}
 
-	now := time.Now().Unix()
-	exp := now + s.jwtExpiry
+	exp := issuedAt/1000 + s.jwtExpiry
 	claims := jwt.MapClaims{
 		"sub":   user.ID,
 		"role":  user.Role,
 		"email": user.Email,
 		"phone": user.Phone,
-		"iat":   now,
+		"iat":   float64(issuedAt) / 1000,
 		"exp":   exp,
 	}
 
@@ -342,7 +345,7 @@ func (s *AuthService) ValidateToken(ctx context.Context, tokenString string) (jw
 	userID, _ := claims["sub"].(string)
 	iat, _ := claims["iat"].(float64)
 	if userID != "" && iat > 0 {
-		issuedAt := time.Unix(int64(iat), 0)
+		issuedAt := time.UnixMilli(int64(math.Round(iat * 1000)))
 		revoked, err := s.security.IsUserTokensRevoked(ctx, userID, issuedAt)
 		if err != nil {
 			return nil, err
@@ -402,14 +405,9 @@ func (s *AuthService) ForgotPassword(ctx context.Context, identifier string, loc
 		return nil
 	}
 
-	user.Email = strings.TrimSpace(user.Email)
-	if user.Email == "" {
+	email := strings.TrimSpace(user.Email)
+	if !strings.Contains(email, "@") {
 		slog.Warn("password reset requested for an account with no email address", "userId", user.ID)
-		return nil
-	}
-
-	if err := s.users.DeleteForgotPasswordTokens(ctx, user.Email, user.Phone); err != nil {
-		slog.Error("failed to clear previous reset tokens", "userId", user.ID, "error", err)
 		return nil
 	}
 
@@ -421,8 +419,10 @@ func (s *AuthService) ForgotPassword(ctx context.Context, identifier string, loc
 	secretHex := hex.EncodeToString(secret)
 	expiresAt := time.Now().UTC().Add(30 * time.Minute)
 
-	if err := s.users.CreateResetToken(ctx, repositories.ResetScopeForgotPassword, secretHex, user.Email, user.Phone, expiresAt); err != nil {
-		slog.Error("failed to store a reset token", "userId", user.ID, "error", err)
+	if err := s.users.ReplaceForgotPasswordToken(ctx, user.ID, user.Email, user.Phone, secretHex, expiresAt); err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			slog.Error("failed to store a reset token", "userId", user.ID, "error", err)
+		}
 		return nil
 	}
 
@@ -438,7 +438,7 @@ func (s *AuthService) ForgotPassword(ctx context.Context, identifier string, loc
 	}
 
 	// Logged, not returned — the reply must not depend on finding an account.
-	if err := s.email.SendPasswordResetEmail(ctx, user.Email, secretHex, locale); err != nil {
+	if err := s.email.SendPasswordResetEmail(ctx, email, secretHex, locale); err != nil {
 		slog.Error("password reset email failed to send", "userId", user.ID, "error", err)
 	}
 
@@ -460,16 +460,14 @@ func (s *AuthService) ResetPassword(ctx context.Context, token string, newPasswo
 		return err
 	}
 
-	email := ""
-	if resetToken.Email != nil {
-		email = *resetToken.Email
-	}
-	phone := ""
-	if resetToken.Phone != nil {
-		phone = *resetToken.Phone
+	if resetToken.Email == nil || resetToken.Phone == nil {
+		return ErrInvalidResetToken
 	}
 
-	user, err := s.resolveResetTarget(ctx, email, phone)
+	userID, err := s.users.FindPasswordResetUser(ctx, *resetToken.Email, *resetToken.Phone)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrInvalidResetToken
+	}
 	if err != nil {
 		return err
 	}
@@ -480,8 +478,8 @@ func (s *AuthService) ResetPassword(ctx context.Context, token string, newPasswo
 	}
 
 	// One transaction, including revoking every session (WO-85).
-	if err := s.users.CompletePasswordReset(ctx, user.ID, string(hash), resetToken.ID, revocationTTLFor(s.jwtExpiry)); err != nil {
-		if errors.Is(err, repositories.ErrResetTokenAlreadyUsed) {
+	if err := s.users.CompletePasswordReset(ctx, userID, string(hash), resetToken.ID, revocationTTLFor(s.jwtExpiry)); err != nil {
+		if errors.Is(err, repositories.ErrResetTokenNoLongerValid) {
 			return ErrInvalidResetToken
 		}
 		return err
@@ -491,40 +489,12 @@ func (s *AuthService) ResetPassword(ctx context.Context, token string, newPasswo
 	if err := s.security.CreateAuditLog(ctx, AuditLogEntry{
 		Action:     "PASSWORD_RESET",
 		EntityType: "USER",
-		EntityID:   user.ID,
-		UserID:     user.ID,
+		EntityID:   userID,
+		UserID:     userID,
 		Details:    "Password reset via email link; all sessions revoked",
 	}); err != nil {
-		slog.Error("failed to write PASSWORD_RESET audit log", "userId", user.ID, "error", err)
+		slog.Error("failed to write PASSWORD_RESET audit log", "userId", userID, "error", err)
 	}
 
 	return nil
-}
-
-// resolveResetTarget finds a reset token's account by email, then phone, and
-// distinguishes "no row" from "lookup failed" (WO-87).
-func (s *AuthService) resolveResetTarget(ctx context.Context, email, phone string) (*models.User, error) {
-	if email != "" {
-		user, err := s.users.FindByIdentifier(ctx, email)
-		switch {
-		case err == nil:
-			return user, nil
-		case !errors.Is(err, pgx.ErrNoRows):
-			return nil, err
-		}
-	}
-
-	if phone == "" {
-		return nil, ErrInvalidResetToken
-	}
-
-	user, err := s.users.FindByIdentifier(ctx, phone)
-	switch {
-	case err == nil:
-		return user, nil
-	case errors.Is(err, pgx.ErrNoRows):
-		return nil, ErrInvalidResetToken
-	default:
-		return nil, err
-	}
 }

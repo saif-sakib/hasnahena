@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -62,12 +63,29 @@ var ErrNulInJSON = errors.New("request body contains a NUL character")
 // refuses an escaped U+0000 (Postgres text cannot store it; TEST-18).
 // Unmarshal, not Decode, so trailing garbage is rejected.
 func ParseJSON(r *http.Request, v interface{}) error {
-	body, err := io.ReadAll(io.LimitReader(r.Body, MaxRequestBodySize))
+	return parseJSON(r, v, false)
+}
+
+// ParseStrictJSON rejects fields outside a write endpoint's typed payload.
+func ParseStrictJSON(r *http.Request, v interface{}) error {
+	return parseJSON(r, v, true)
+}
+
+func parseJSON(r *http.Request, v interface{}, strict bool) error {
+	body, err := io.ReadAll(io.LimitReader(r.Body, MaxRequestBodySize+1))
 	if err != nil {
 		return err
 	}
+	if int64(len(body)) > MaxRequestBodySize {
+		return errors.New("request body is too large")
+	}
 	if containsEscapedNul(body) {
 		return ErrNulInJSON
+	}
+	if strict && json.Valid(body) {
+		decoder := json.NewDecoder(bytes.NewReader(body))
+		decoder.DisallowUnknownFields()
+		return decoder.Decode(v)
 	}
 	return json.Unmarshal(body, v)
 }

@@ -73,6 +73,8 @@ Collected on the public form, queued for admin approval, the account number issu
 
 Minimum age: `membership.minimumAgeYears` (default 18), enforced by the API as well as the form.
 
+Active members can update their English or Bengali name, marital status and either address from their profile using their current password. Their national ID number and date of birth are read-only. Changing a recovery email requires their current password and a verification code from each inbox. Members who have no email on file verify the new inbox. The codes expire after ten minutes and the new address takes effect when verified. The change ends existing sessions and invalidates previous reset links. The audit log records the fields changed.
+
 ### Retention (owner decision, 2026-08-25; [ADR-033](decisions.md), [ADR-038](decisions.md))
 
 1. **An approved member is anonymised, never deleted** if they have any posting (a vanished owner makes the reconciliation permanently wrong): NID, photo, addresses, nominee, parents' names, DOB, blood group and profession cleared; email and phone tombstoned; `accountNo`, the account, transactions and loans unchanged. With no postings they are deleted outright. Which happens is **counted**, not chosen (`ON DELETE RESTRICT` backs it).

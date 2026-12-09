@@ -131,13 +131,16 @@ var routeContract = map[string]access{
 
 	// A member's own money. Staff read member data through the worker and
 	// admin routes instead, so these are MEMBER and nothing else.
-	"GET /v1/dashboard/member":                          member,
-	"GET /v1/dashboard/member/deposits":                 member,
-	"GET /v1/dashboard/member/transactions":             member,
-	"GET /v1/dashboard/member/loans":                    member,
-	"GET /v1/dashboard/member/profile":                  member,
-	"POST /v1/dashboard/member/requests/deposit":        member,
-	"POST /v1/dashboard/member/requests/loan-repayment": member,
+	"GET /v1/dashboard/member":                             member,
+	"GET /v1/dashboard/member/deposits":                    member,
+	"GET /v1/dashboard/member/transactions":                member,
+	"GET /v1/dashboard/member/loans":                       member,
+	"GET /v1/dashboard/member/profile":                     member,
+	"PATCH /v1/dashboard/member/profile":                   member,
+	"POST /v1/dashboard/member/profile/email/request-code": member,
+	"POST /v1/dashboard/member/profile/email/confirm":      member,
+	"POST /v1/dashboard/member/requests/deposit":           member,
+	"POST /v1/dashboard/member/requests/loan-repayment":    member,
 	// No member withdrawal request route (ADR-030).
 	// Field-worker surface; admins included.
 	"GET /v1/dashboard/worker":                                    staff,

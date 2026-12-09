@@ -57,7 +57,7 @@ type Config struct {
 	// Shutdown drain window; money-moving requests must finish (RUN-02).
 	ServerShutdownTimeout time.Duration
 
-	// Expired token_blacklist / rate_limits sweep (RUN-06). Daily: every tick
+	// Expired revocations, email challenges and rate limits. Daily: every tick
 	// wakes the database.
 	CleanupInterval time.Duration
 

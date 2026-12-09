@@ -58,22 +58,25 @@ func (s *SecurityService) IsTokenBlacklisted(ctx context.Context, token string) 
 // IsUserTokensRevoked checks if all user tokens have been revoked
 func (s *SecurityService) IsUserTokensRevoked(ctx context.Context, userID string, tokenIssuedAt time.Time) (bool, error) {
 	var revokedAt time.Time
+	var reason string
 	err := s.db.QueryRow(ctx, `
-		SELECT "createdAt" FROM token_blacklist
+		SELECT "createdAt", reason FROM token_blacklist
 		WHERE "tokenHash" = $1 AND "expiresAt" > NOW()
 		ORDER BY "createdAt" DESC LIMIT 1
-	`, repositories.TokenRevocationMarker(userID)).Scan(&revokedAt)
+	`, repositories.TokenRevocationMarker(userID)).Scan(&revokedAt, &reason)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
 		}
 		return false, err
 	}
+	if reason == repositories.EmailChangeRevocationReason {
+		return !tokenIssuedAt.After(revokedAt.Truncate(time.Millisecond)), nil
+	}
 	return tokenIssuedBeforeRevocation(tokenIssuedAt, revokedAt), nil
 }
 
-// tokenIssuedBeforeRevocation compares at whole seconds: JWT iat has no
-// sub-second part, and first login re-signs ~200ms after the revocation.
+// Password changes retain the same-second carve-out for legacy tokens at first login.
 func tokenIssuedBeforeRevocation(tokenIssuedAt, revokedAt time.Time) bool {
 	return tokenIssuedAt.Before(revokedAt.Truncate(time.Second))
 }
@@ -87,9 +90,18 @@ func (s *SecurityService) CleanupExpiredTokens(ctx context.Context) (int64, erro
 	return result.RowsAffected(), nil
 }
 
+func (s *SecurityService) CleanupExpiredEmailChanges(ctx context.Context) (int64, error) {
+	result, err := s.db.Exec(ctx, `DELETE FROM password_reset_tokens WHERE scope LIKE $1 AND "expiresAt" <= NOW()`,
+		repositories.MemberEmailChangeScopePrefix+"%")
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 // ==================== RATE LIMITING ====================
-// Table-backed: survives restarts, shared across instances, writes only on
-// failure. Every action is declared here with a policy
+// Table-backed: survives restarts and is shared across instances.
+// Every action is declared here with a policy
 // (TestEveryRateLimitedActionIsDeclared).
 const (
 	// Failures against one identifier, from anywhere.
@@ -103,6 +115,10 @@ const (
 
 	// Reset requests from one address, any identifier.
 	RateLimitActionForgotPasswordOrigin = "forgot-password-origin"
+
+	RateLimitActionMemberProfile      = "member-profile"
+	RateLimitActionMemberEmailRequest = "member-email-request"
+	RateLimitActionMemberEmailConfirm = "member-email-confirm"
 )
 
 // RateLimitPolicy is how one action is throttled.
@@ -147,6 +163,9 @@ var rateLimitPolicies = map[string]RateLimitPolicy{
 		Window:      10 * time.Minute,
 		Steps:       []time.Duration{10 * time.Minute, time.Hour},
 	},
+	RateLimitActionMemberProfile:      {MaxAttempts: 10, Window: 10 * time.Minute},
+	RateLimitActionMemberEmailRequest: {MaxAttempts: 3, Window: 10 * time.Minute},
+	RateLimitActionMemberEmailConfirm: {MaxAttempts: 6, Window: 10 * time.Minute},
 }
 
 // defaultRateLimitPolicy: a typo fails closed rather than unthrottled.
@@ -297,6 +316,33 @@ func (s *SecurityService) RecordFailedAttempt(ctx context.Context, action, ident
 // whether or not an account was found, since that is the protected fact.
 func (s *SecurityService) RecordAttempt(ctx context.Context, action, identifier string) (*RateLimitResult, error) {
 	return s.RecordFailedAttempt(ctx, action, identifier)
+}
+
+// TakeRateLimit counts every attempt within a fixed window. One atomic write
+// reserves the attempt before doing bcrypt work, issuing mail or testing a code.
+func (s *SecurityService) TakeRateLimit(ctx context.Context, action, identifier string) error {
+	policy := policyFor(action)
+	var retryAfter int
+	err := s.db.QueryRow(ctx, `
+		INSERT INTO rate_limits (id, attempts, "expiresAt", "updatedAt")
+		VALUES ($1, 1, NOW() + make_interval(secs => $2), NOW())
+		ON CONFLICT (id) DO UPDATE SET
+			attempts = CASE WHEN rate_limits."expiresAt" <= NOW() THEN 1
+				ELSE LEAST(rate_limits.attempts + 1, $3::int + 1) END,
+			"expiresAt" = CASE WHEN rate_limits."expiresAt" <= NOW() THEN EXCLUDED."expiresAt"
+				ELSE rate_limits."expiresAt" END,
+			"updatedAt" = NOW()
+		RETURNING CASE WHEN attempts > $3 THEN
+			GREATEST(1, CEIL(EXTRACT(EPOCH FROM ("expiresAt" - NOW())))::int)
+			ELSE 0 END
+	`, action+":"+identifier, policy.Window.Seconds(), policy.MaxAttempts).Scan(&retryAfter)
+	if err != nil {
+		return err
+	}
+	if retryAfter > 0 {
+		return &ErrRateLimited{RetryAfterSeconds: retryAfter}
+	}
+	return nil
 }
 
 // ClearRateLimit clears rate limit on successful action (e.g., successful login)

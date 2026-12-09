@@ -35,6 +35,7 @@ type DashboardHandler struct {
 type authContext struct {
 	UserID string
 	Role   string
+	token  string
 }
 
 func NewDashboardHandler(authService *services.AuthService, securityService *services.SecurityService, userRepo *repositories.UserRepository, emailService *services.EmailService) *DashboardHandler {
@@ -502,7 +503,12 @@ func (h *DashboardHandler) authFromRequest(r *http.Request) (*authContext, error
 	}
 	role = strings.ToUpper(strings.TrimSpace(role))
 
-	return h.verifyActiveRole(r.Context(), userID, role)
+	auth, err := h.verifyActiveRole(r.Context(), userID, role)
+	if err != nil {
+		return nil, err
+	}
+	auth.token = tokenString
+	return auth, nil
 }
 
 // verifyActiveRole confirms the account is still ACTIVE and, when the caller
