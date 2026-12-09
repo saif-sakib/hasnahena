@@ -21,7 +21,7 @@ const (
 	memberProfilePath   = "/v1/dashboard/member/profile"
 	emailRequestPath    = memberProfilePath + "/email/request-code"
 	emailConfirmPath    = memberProfilePath + "/email/confirm"
-	profileTestPassword = "Fixture-Pass-6"
+	profileTestPassword = "test-only"
 )
 
 func profileFixture(t *testing.T, id, email, phone string) string {
