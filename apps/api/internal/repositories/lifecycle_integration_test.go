@@ -434,3 +434,83 @@ func TestNoLoanEverCarriesAFee(t *testing.T) {
 		t.Fatalf("%d FEE transactions exist with no loan behind them — a charge to a member (rule 3)", memberFees)
 	}
 }
+
+func TestGetPendingApprovalsLoanVisibility(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+
+	borrower := seedMember(t, "m1", "ACC-KH-54001", 20000)
+	guarantor := seedMember(t, "g1", "ACC-KH-54002", 50000)
+
+	if _, err := testPool.Exec(ctx, `
+		INSERT INTO users (id, email, phone, "passwordHash", role, status, "formNumber",
+			"nameEn", "fatherName", "motherName", gender, "maritalStatus", "childrenCount",
+			"createdAt", "updatedAt")
+		VALUES ('APP-2026-540001', 'app540001@test.local', '01754000001', 'x', 'MEMBER', 'PENDING', 'APP-2026-540001',
+			'Pending Applicant', 'Father', 'Mother', 'MALE', 'UNMARRIED', 0, NOW(), NOW())
+	`); err != nil {
+		t.Fatalf("seed pending registration: %v", err)
+	}
+
+	pendingApprovalID := seedLoanInStatus(t, borrower, guarantor, "PENDING_APPROVAL", 24000)
+	_ = seedLoanInStatus(t, borrower, guarantor, "PENDING_GUARANTOR", 12000)
+	_ = seedLoanInStatus(t, borrower, "", "ACTIVE", 6000)
+
+	adminData, err := repo.GetPendingApprovals(ctx, true)
+	if err != nil {
+		t.Fatalf("admin GetPendingApprovals: %v", err)
+	}
+	adminLoans, ok := adminData["loanRequests"].([]map[string]interface{})
+	if !ok {
+		t.Fatalf("loanRequests type = %T, want []map[string]interface{}", adminData["loanRequests"])
+	}
+	if len(adminLoans) != 1 {
+		t.Fatalf("admin loanRequests count = %d, want 1 (only PENDING_APPROVAL)", len(adminLoans))
+	}
+	loan := adminLoans[0]
+	if loan["id"] != pendingApprovalID {
+		t.Errorf("id = %v, want %s", loan["id"], pendingApprovalID)
+	}
+	if loan["accountNo"] != "ACC-KH-54001" {
+		t.Errorf("accountNo = %v, want ACC-KH-54001", loan["accountNo"])
+	}
+	if loan["requestedAmount"] != int64(24000) {
+		t.Errorf("requestedAmount = %v, want 24000", loan["requestedAmount"])
+	}
+	if loan["totalInstallments"] != 12 {
+		t.Errorf("totalInstallments = %v, want 12", loan["totalInstallments"])
+	}
+	if loan["installmentAmount"] != int64(2000) {
+		t.Errorf("installmentAmount = %v, want 2000", loan["installmentAmount"])
+	}
+	if loan["guarantorName"] != "Test g1" {
+		t.Errorf("guarantorName = %v, want Test g1", loan["guarantorName"])
+	}
+	if loan["guarantorAccountNo"] != "ACC-KH-54002" {
+		t.Errorf("guarantorAccountNo = %v, want ACC-KH-54002", loan["guarantorAccountNo"])
+	}
+	if loan["purpose"] != "lifecycle" {
+		t.Errorf("purpose = %v, want lifecycle", loan["purpose"])
+	}
+	if reqDate, _ := loan["requestDate"].(string); reqDate == "" {
+		t.Errorf("requestDate is empty")
+	}
+
+	adminRegs, _ := adminData["registrationRequests"].([]map[string]interface{})
+	if len(adminRegs) != 1 {
+		t.Errorf("admin registrationRequests count = %d, want 1", len(adminRegs))
+	}
+
+	workerData, err := repo.GetPendingApprovals(ctx, false)
+	if err != nil {
+		t.Fatalf("worker GetPendingApprovals: %v", err)
+	}
+	workerLoans, _ := workerData["loanRequests"].([]map[string]interface{})
+	if len(workerLoans) != 0 {
+		t.Errorf("worker loanRequests count = %d, want 0", len(workerLoans))
+	}
+	workerRegs, _ := workerData["registrationRequests"].([]map[string]interface{})
+	if len(workerRegs) != 0 {
+		t.Errorf("worker registrationRequests count = %d, want 0", len(workerRegs))
+	}
+}

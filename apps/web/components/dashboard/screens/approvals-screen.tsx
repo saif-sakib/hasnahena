@@ -1,7 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { useLocale } from "next-intl";
+import { useMemo, useRef, useState } from "react";
+import { useLocale, useTranslations } from "next-intl";
 import { Button } from "@/components/ui/button";
 import {
   Loader2,
@@ -33,7 +33,7 @@ import {
 } from "@/lib/rejection-reasons";
 import { apiPost } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
-import useSWR from "swr";
+import useSWR, { mutate as globalMutate } from "swr";
 import {
   downloadDocumentFile,
   guessFileNameFromUrl,
@@ -43,7 +43,7 @@ import { formatCurrency } from "@/lib/utils";
 import { useDashboardRole } from "@/components/dashboard/role";
 import Image from "next/image";
 
-type ApprovalTab = "registration" | "loan" | "deposit";
+type ApprovalTab = "registration" | "loanRequest" | "loan" | "deposit";
 
 interface RegistrationRequest {
   id: string;
@@ -112,8 +112,29 @@ interface TransactionRequest {
   loanId?: string;
 }
 
+interface LoanRequest {
+  id: string;
+  accountNo: string;
+  memberName: string;
+  memberNameBn?: string;
+  requestedAmount: number;
+  totalInstallments?: number;
+  installmentAmount?: number;
+  currentDeposit: number;
+  maxEligible: number;
+  guarantorId?: string;
+  guarantorName?: string;
+  guarantorAccountNo?: string;
+  guarantorApproved?: boolean;
+  purpose?: string;
+  requestDate: string;
+  previousLoans?: number;
+  repaymentHistory?: string;
+}
+
 interface ApprovalsResponse {
   registrationRequests?: RegistrationRequest[];
+  loanRequests?: LoanRequest[];
   transactionRequests?: TransactionRequest[];
 }
 
@@ -548,13 +569,197 @@ function RegistrationRow({
   );
 }
 
+function LoanRequestRow({
+  item,
+  locale,
+  isActionLoading,
+  onApprove,
+  onReject,
+}: {
+  item: LoanRequest;
+  locale: string;
+  isActionLoading: boolean;
+  onApprove: () => void;
+  onReject: () => void;
+}) {
+  const tLoan = useTranslations("dashboard.loanApprovals");
+  const [expanded, setExpanded] = useState(false);
+
+  const memberName =
+    locale === "bn" ? item.memberNameBn || item.memberName : item.memberName;
+  const exceedsLimit = item.requestedAmount > item.maxEligible;
+  const historyLabels: Record<string, string> = {
+    NONE: tLoan("historyNone"),
+    GOOD: tLoan("historyGood"),
+    EXCELLENT: tLoan("historyExcellent"),
+    POOR: tLoan("historyPoor"),
+  };
+  const historyLabel =
+    historyLabels[String(item.repaymentHistory ?? "NONE").toUpperCase()] ??
+    (item.repaymentHistory || tLoan("historyNone"));
+
+  return (
+    <>
+      <tr className="border-b border-gray-100 hover:bg-gray-50">
+        <td className="px-3 sm:px-4 py-3 align-top">
+          <div className="font-medium text-gray-900">{memberName || "-"}</div>
+          {item.accountNo ? (
+            <div className="text-xs text-gray-500 font-mono mt-0.5">
+              {item.accountNo}
+            </div>
+          ) : null}
+          <div className="text-xs text-gray-500 font-mono">{item.id}</div>
+          <div className="mt-0.5 text-[11px] text-gray-400 md:hidden">
+            {formatSubmitted(item.requestDate, locale).date}{" "}
+            {formatSubmitted(item.requestDate, locale).time}
+          </div>
+        </td>
+        <td className="px-3 sm:px-4 py-3 text-right align-top">
+          <div className="font-medium text-gray-900 tabular-nums whitespace-nowrap">
+            {formatCurrency(item.requestedAmount, locale)}
+          </div>
+          {item.totalInstallments && item.installmentAmount ? (
+            <div className="text-xs text-gray-500 tabular-nums">
+              {tLoan("installmentSummary", {
+                count: item.totalInstallments,
+                amount: formatCurrency(item.installmentAmount, locale),
+              })}
+            </div>
+          ) : null}
+        </td>
+        <td className="px-3 sm:px-4 py-3 hidden sm:table-cell align-top">
+          {item.guarantorId ? (
+            <>
+              <div className="text-gray-900">{item.guarantorName || "-"}</div>
+              {item.guarantorAccountNo ? (
+                <div className="text-xs text-gray-500 font-mono">
+                  {item.guarantorAccountNo}
+                </div>
+              ) : null}
+            </>
+          ) : (
+            <span className="text-gray-500">
+              {tLoan("guarantorNotRequired")}
+            </span>
+          )}
+        </td>
+        <td className="px-3 sm:px-4 py-3 hidden md:table-cell text-xs text-gray-500 align-top">
+          <SubmittedStamp value={item.requestDate} locale={locale} />
+        </td>
+        <td className="px-3 sm:px-4 py-3 align-top">
+          <div className="flex items-center justify-end gap-1 sm:gap-2">
+            <button
+              type="button"
+              onClick={() => setExpanded(!expanded)}
+              className="text-xs text-blue-600 hover:text-blue-800 p-1"
+              aria-label={
+                expanded ? tLoan("collapseDetails") : tLoan("expandDetails")
+              }
+            >
+              {expanded ? (
+                <ChevronUp className="h-4 w-4" />
+              ) : (
+                <ChevronDown className="h-4 w-4" />
+              )}
+            </button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2 text-red-600 hover:text-red-700 hover:bg-red-50"
+              disabled={isActionLoading}
+              onClick={onReject}
+              aria-label={tLoan("rejectAction")}
+            >
+              <XCircle className="h-3.5 w-3.5" />
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              className="h-7 px-2"
+              disabled={isActionLoading}
+              onClick={onApprove}
+              aria-label={tLoan("approveAction")}
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        </td>
+      </tr>
+      {expanded && (
+        <tr className="bg-gray-50">
+          <td colSpan={5} className="px-4 py-3">
+            <div className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
+              <div>
+                <span className="text-gray-500">{tLoan("loanId")}:</span>{" "}
+                <span className="font-mono">{item.id}</span>
+              </div>
+              <div>
+                <span className="text-gray-500">
+                  {tLoan("currentSavings")}:
+                </span>{" "}
+                <span className="tabular-nums">
+                  {formatCurrency(item.currentDeposit, locale)}
+                </span>
+              </div>
+              <div>
+                <span className="text-gray-500">{tLoan("maxEligible")}:</span>{" "}
+                <span className="tabular-nums">
+                  {formatCurrency(item.maxEligible, locale)}
+                </span>
+                {exceedsLimit ? (
+                  <span className="ml-1.5 inline-block rounded-sm bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-800">
+                    {tLoan("exceedsLimit")}
+                  </span>
+                ) : null}
+              </div>
+              <div>
+                <span className="text-gray-500">{tLoan("installments")}:</span>{" "}
+                {item.totalInstallments && item.installmentAmount
+                  ? tLoan("installmentsValue", {
+                      count: item.totalInstallments,
+                      amount: formatCurrency(item.installmentAmount, locale),
+                    })
+                  : "-"}
+              </div>
+              <div>
+                <span className="text-gray-500">{tLoan("guarantor")}:</span>{" "}
+                {item.guarantorId
+                  ? `${item.guarantorName || "-"}${item.guarantorAccountNo ? ` (${item.guarantorAccountNo})` : ""}`
+                  : tLoan("guarantorNotRequired")}
+              </div>
+              <div>
+                <span className="text-gray-500">{tLoan("previousLoans")}:</span>{" "}
+                {item.previousLoans ?? 0}
+              </div>
+              <div>
+                <span className="text-gray-500">
+                  {tLoan("repaymentHistory")}:
+                </span>{" "}
+                {historyLabel}
+              </div>
+            </div>
+            <div className="mt-3 text-sm">
+              <span className="text-gray-500">{tLoan("purpose")}:</span>{" "}
+              <span className="text-gray-800 break-words">
+                {item.purpose || "-"}
+              </span>
+            </div>
+          </td>
+        </tr>
+      )}
+    </>
+  );
+}
+
 /**
  * The approvals queue for both staff dashboards. Workers see the processing
- * tabs (deposits, repayments); registrations are admin-only, and the API
- * returns none to a worker.
+ * tabs (deposits, repayments); registrations and loan requests are admin-only,
+ * and the API returns none to a worker.
  */
 export default function ApprovalsScreen() {
   const locale = useLocale();
+  const tLoan = useTranslations("dashboard.loanApprovals");
   const role = useDashboardRole();
   const canApproveRegistrations = role === "admin";
   const [activeTab, setActiveTab] = useState<ApprovalTab>(
@@ -571,6 +776,10 @@ export default function ApprovalsScreen() {
   const registrations = useMemo<RegistrationRequest[]>(
     () => approvalsData?.registrationRequests ?? [],
     [approvalsData],
+  );
+  const loanRequests = useMemo<LoanRequest[]>(
+    () => (canApproveRegistrations ? (approvalsData?.loanRequests ?? []) : []),
+    [approvalsData, canApproveRegistrations],
   );
   const transactionRequests = useMemo<TransactionRequest[]>(
     () => approvalsData?.transactionRequests ?? [],
@@ -610,12 +819,14 @@ export default function ApprovalsScreen() {
   );
 
   const pendingCount = useMemo(
-    () => registrations.length + transactionRequests.length,
-    [registrations.length, transactionRequests.length],
+    () =>
+      registrations.length + loanRequests.length + transactionRequests.length,
+    [registrations.length, loanRequests.length, transactionRequests.length],
   );
 
   const tabCounts: Record<ApprovalTab, number> = {
     registration: registrations.length,
+    loanRequest: loanRequests.length,
     loan: loanRepaymentRequests.length,
     deposit: depositRequests.length,
   };
@@ -822,6 +1033,58 @@ export default function ApprovalsScreen() {
     }
   };
 
+  const [loanTarget, setLoanTarget] = useState<{
+    item: LoanRequest;
+    action: "approve" | "reject";
+  } | null>(null);
+  const [loanRejectReason, setLoanRejectReason] = useState("");
+  const [loanActionError, setLoanActionError] = useState<string | null>(null);
+  const loanActionBusyRef = useRef(false);
+
+  const openLoanDialog = (item: LoanRequest, action: "approve" | "reject") => {
+    setLoanTarget({ item, action });
+    setLoanRejectReason("");
+    setLoanActionError(null);
+  };
+
+  const closeLoanDialog = () => {
+    if (isActionLoading) return;
+    setLoanTarget(null);
+    setLoanRejectReason("");
+    setLoanActionError(null);
+  };
+
+  const runLoanAction = async () => {
+    if (!loanTarget || loanActionBusyRef.current) return;
+    loanActionBusyRef.current = true;
+    setIsActionLoading(true);
+    setLoanActionError(null);
+    setActionError(null);
+    try {
+      if (loanTarget.action === "approve") {
+        await apiPost("/v1/dashboard/admin/approvals/loan", {
+          loanId: loanTarget.item.id,
+        });
+      } else {
+        await apiPost("/v1/dashboard/admin/approvals/loan/reject", {
+          loanId: loanTarget.item.id,
+          reason: loanRejectReason.trim(),
+        });
+      }
+      setLoanTarget(null);
+      setLoanRejectReason("");
+      await loadApprovals();
+      void globalMutate("/v1/dashboard/admin/loans");
+    } catch (e: unknown) {
+      const message =
+        e instanceof Error && e.message ? e.message : tLoan("actionFailed");
+      setLoanActionError(message);
+    } finally {
+      loanActionBusyRef.current = false;
+      setIsActionLoading(false);
+    }
+  };
+
   /**
    * The posting the confirmation dialog is about. Approve/reject move money and
    * the buttons are 28px apart, so each asks first.
@@ -914,14 +1177,25 @@ export default function ApprovalsScreen() {
         <div className="flex flex-wrap gap-2">
           {(
             [
-              { key: "registration", en: "Registration", bn: "নিবন্ধন" },
-              { key: "loan", en: "Loan Repayment", bn: "ঋণ পরিশোধ" },
-              { key: "deposit", en: "Deposit", bn: "ডিপোজিট" },
+              {
+                key: "registration",
+                label: locale === "bn" ? "নিবন্ধন" : "Registration",
+                adminOnly: true,
+              },
+              { key: "loanRequest", label: tLoan("tab"), adminOnly: true },
+              {
+                key: "loan",
+                label: locale === "bn" ? "ঋণ পরিশোধ" : "Loan Repayment",
+                adminOnly: false,
+              },
+              {
+                key: "deposit",
+                label: locale === "bn" ? "ডিপোজিট" : "Deposit",
+                adminOnly: false,
+              },
             ] as const
           )
-            .filter(
-              (tab) => tab.key !== "registration" || canApproveRegistrations,
-            )
+            .filter((tab) => !tab.adminOnly || canApproveRegistrations)
             .map((tab) => {
               const isActive = activeTab === tab.key;
               return (
@@ -935,7 +1209,7 @@ export default function ApprovalsScreen() {
                       : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                   }`}
                 >
-                  <span>{locale === "bn" ? tab.bn : tab.en}</span>
+                  <span>{tab.label}</span>
                   <span
                     className={`rounded-sm px-1.5 py-0.5 text-xs ${isActive ? "bg-white/20 text-white" : "bg-white text-slate-600"}`}
                   >
@@ -1060,6 +1334,67 @@ export default function ApprovalsScreen() {
                       isActionLoading={isActionLoading}
                       onApprove={() => openApproveDialog(item)}
                       onReject={() => openRejectDialog(item)}
+                    />
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {activeTab === "loanRequest" && canApproveRegistrations && (
+        <div className="border border-gray-200 bg-white">
+          <div className="px-4 py-3 border-b border-gray-200 bg-gray-50">
+            <h2 className="text-sm font-semibold">{tLoan("title")}</h2>
+            <p className="text-xs text-gray-500 mt-1">{tLoan("subtitle")}</p>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-gray-200 bg-gray-50">
+                  <th className="px-3 sm:px-4 py-2 text-left font-medium text-gray-600">
+                    {tLoan("colMember")}
+                  </th>
+                  <th className="px-3 sm:px-4 py-2 text-right font-medium text-gray-600">
+                    {tLoan("colAmount")}
+                  </th>
+                  <th className="px-3 sm:px-4 py-2 text-left font-medium text-gray-600 hidden sm:table-cell">
+                    {tLoan("colGuarantor")}
+                  </th>
+                  <th className="px-3 sm:px-4 py-2 text-left font-medium text-gray-600 hidden md:table-cell">
+                    {tLoan("colDate")}
+                  </th>
+                  <th className="px-3 sm:px-4 py-2 text-right font-medium text-gray-600">
+                    {tLoan("colAction")}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {isLoading ? (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-8 text-center">
+                      <Loader2 className="h-6 w-6 animate-spin mx-auto text-gray-400" />
+                    </td>
+                  </tr>
+                ) : loanRequests.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={5}
+                      className="px-4 py-8 text-center text-gray-500"
+                    >
+                      {tLoan("empty")}
+                    </td>
+                  </tr>
+                ) : (
+                  loanRequests.map((item) => (
+                    <LoanRequestRow
+                      key={item.id}
+                      item={item}
+                      locale={locale}
+                      isActionLoading={isActionLoading}
+                      onApprove={() => openLoanDialog(item, "approve")}
+                      onReject={() => openLoanDialog(item, "reject")}
                     />
                   ))
                 )}
@@ -1632,6 +1967,144 @@ export default function ApprovalsScreen() {
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
               )}
               {locale === "bn" ? "আবেদন বাতিল করুন" : "Reject application"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={loanTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) closeLoanDialog();
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              {loanTarget?.action === "approve"
+                ? tLoan("approveTitle")
+                : tLoan("rejectTitle")}
+            </DialogTitle>
+            <DialogDescription>
+              {loanTarget?.action === "approve"
+                ? tLoan("approveDescription")
+                : tLoan("rejectDescription")}
+            </DialogDescription>
+          </DialogHeader>
+
+          {loanTarget ? (
+            <dl className="space-y-2 rounded-sm border border-gray-200 bg-gray-50 px-3 py-2.5 text-sm">
+              <div className="flex justify-between gap-3">
+                <dt className="text-gray-500">{tLoan("colMember")}</dt>
+                <dd className="text-right font-medium text-gray-900">
+                  {(locale === "bn"
+                    ? loanTarget.item.memberNameBn ||
+                      loanTarget.item.memberName
+                    : loanTarget.item.memberName) || "-"}
+                  <span className="block font-mono text-xs font-normal text-gray-500">
+                    {loanTarget.item.accountNo || "-"}
+                  </span>
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-gray-500">{tLoan("loanId")}</dt>
+                <dd className="text-right font-mono text-gray-900">
+                  {loanTarget.item.id}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-gray-500">{tLoan("colAmount")}</dt>
+                <dd className="text-right font-semibold text-gray-900 tabular-nums">
+                  {formatCurrency(loanTarget.item.requestedAmount, locale)}
+                </dd>
+              </div>
+              {loanTarget.item.totalInstallments &&
+              loanTarget.item.installmentAmount ? (
+                <div className="flex justify-between gap-3">
+                  <dt className="text-gray-500">{tLoan("installments")}</dt>
+                  <dd className="text-right text-gray-900 tabular-nums">
+                    {tLoan("installmentsValue", {
+                      count: loanTarget.item.totalInstallments,
+                      amount: formatCurrency(
+                        loanTarget.item.installmentAmount,
+                        locale,
+                      ),
+                    })}
+                  </dd>
+                </div>
+              ) : null}
+              <div className="flex justify-between gap-3">
+                <dt className="text-gray-500">{tLoan("guarantor")}</dt>
+                <dd className="text-right text-gray-900">
+                  {loanTarget.item.guarantorId
+                    ? `${loanTarget.item.guarantorName || "-"}${loanTarget.item.guarantorAccountNo ? ` (${loanTarget.item.guarantorAccountNo})` : ""}`
+                    : tLoan("guarantorNotRequired")}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-gray-500">{tLoan("purpose")}</dt>
+                <dd className="text-right text-gray-900 break-words max-w-[60%]">
+                  {loanTarget.item.purpose || "-"}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-gray-500">{tLoan("submitted")}</dt>
+                <dd className="text-right text-gray-900">
+                  {formatSubmitted(loanTarget.item.requestDate, locale).date}{" "}
+                  <span className="text-gray-500">
+                    {formatSubmitted(loanTarget.item.requestDate, locale).time}
+                  </span>
+                </dd>
+              </div>
+            </dl>
+          ) : null}
+
+          {loanTarget?.action === "reject" ? (
+            <div className="space-y-2">
+              <Label htmlFor="loan-reject-reason">
+                {tLoan("rejectReasonLabel")}
+                <span className="ml-1 text-xs font-normal text-muted-foreground">
+                  {tLoan("rejectReasonOptional")}
+                </span>
+              </Label>
+              <Textarea
+                id="loan-reject-reason"
+                rows={3}
+                maxLength={400}
+                value={loanRejectReason}
+                onChange={(e) => setLoanRejectReason(e.target.value)}
+                placeholder={tLoan("rejectReasonPlaceholder")}
+              />
+            </div>
+          ) : null}
+
+          {loanActionError ? (
+            <p role="alert" className="text-sm text-red-600">
+              {loanActionError}
+            </p>
+          ) : null}
+
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={closeLoanDialog}
+              disabled={isActionLoading}
+            >
+              {tLoan("cancel")}
+            </Button>
+            <Button
+              variant={
+                loanTarget?.action === "reject" ? "destructive" : "default"
+              }
+              onClick={() => void runLoanAction()}
+              disabled={isActionLoading}
+            >
+              {isActionLoading ? (
+                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+              ) : null}
+              {loanTarget?.action === "approve"
+                ? tLoan("approveConfirm")
+                : tLoan("rejectConfirm")}
             </Button>
           </DialogFooter>
         </DialogContent>

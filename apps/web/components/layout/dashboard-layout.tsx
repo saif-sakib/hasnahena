@@ -44,6 +44,7 @@ import { localePath, otherLocale, switchLocalePath } from "@/lib/locale-path";
 /** Only the lengths are read — the dot is a yes/no. */
 interface ApprovalsBadgeSummary {
   registrationRequests?: unknown[];
+  loanRequests?: unknown[];
   transactionRequests?: unknown[];
 }
 
@@ -241,6 +242,7 @@ export function DashboardLayout({ children, role }: DashboardLayoutProps) {
   );
   const pendingApprovals =
     (approvalsSummary?.registrationRequests?.length ?? 0) +
+    (role === "admin" ? (approvalsSummary?.loanRequests?.length ?? 0) : 0) +
     (approvalsSummary?.transactionRequests?.length ?? 0);
 
   const renderNavLink = (item: DashboardNavItem) => {

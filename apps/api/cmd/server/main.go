@@ -393,7 +393,7 @@ func mountRoutes(r chi.Router, d routerDeps) {
 					staff.Get("/donations", dashboardHandler.AdminDonations)
 					staff.Post("/donations", dashboardHandler.RecordDonation)
 
-					// AdminApprovals omits registrations for a worker.
+					// AdminApprovals omits registrations and loan applications for a worker.
 					staff.Get("/approvals", dashboardHandler.AdminApprovals)
 					staff.Post("/approvals/withdrawal", dashboardHandler.ApproveWithdrawal)
 					staff.Post("/approvals/withdrawal/reject", dashboardHandler.RejectWithdrawal)

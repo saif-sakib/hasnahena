@@ -106,6 +106,7 @@ interface WorkerPayload {
 
 interface ApprovalsSummary {
   registrationRequests?: Array<{ id: string }>;
+  loanRequests?: Array<{ id: string }>;
   transactionRequests?: Array<{ type?: string }>;
 }
 
@@ -126,13 +127,15 @@ export default function OverviewScreen() {
   const stats = dashboardData?.stats ?? {};
   const recentActivity = dashboardData?.recentActivity ?? [];
 
-  // A worker's response carries no registrations — AdminApprovals leaves them
-  // out for them — so this counts what the caller can actually act on.
+  // A worker's response carries no registrations or loan requests —
+  // AdminApprovals leaves them out for them — so this counts what the caller
+  // can actually act on.
   const pendingCount = useMemo(
     () =>
       (approvals?.registrationRequests?.length ?? 0) +
+      (isAdmin ? (approvals?.loanRequests?.length ?? 0) : 0) +
       (approvals?.transactionRequests?.length ?? 0),
-    [approvals],
+    [approvals, isAdmin],
   );
 
   return (

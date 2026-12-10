@@ -634,8 +634,8 @@ func (h *DashboardHandler) AdminApprovals(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	includeRegistration := auth.Role == "ADMIN" || auth.Role == "SUPER_ADMIN"
-	data, err := h.userRepo.GetPendingApprovals(r.Context(), includeRegistration)
+	includeAdminDecisions := auth.Role == "ADMIN" || auth.Role == "SUPER_ADMIN"
+	data, err := h.userRepo.GetPendingApprovals(r.Context(), includeAdminDecisions)
 	if err != nil {
 		utils.Error(w, http.StatusInternalServerError, "APPROVALS_FETCH_FAILED", "Failed to load approvals")
 		return

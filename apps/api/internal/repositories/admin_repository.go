@@ -246,7 +246,7 @@ func (r *UserRepository) GetAdminDashboard(ctx context.Context) (map[string]inte
 	}, nil
 }
 
-func (r *UserRepository) GetPendingApprovals(ctx context.Context, includeRegistration bool) (map[string]interface{}, error) {
+func (r *UserRepository) GetPendingApprovals(ctx context.Context, includeAdminDecisions bool) (map[string]interface{}, error) {
 	result := map[string]interface{}{
 		"registrationRequests": []map[string]interface{}{},
 		"loanRequests":         []map[string]interface{}{},
@@ -254,8 +254,8 @@ func (r *UserRepository) GetPendingApprovals(ctx context.Context, includeRegistr
 		"transactionRequests":  []map[string]interface{}{},
 	}
 
-	// Get pending user registrations
-	if includeRegistration {
+	// Get pending user registrations and loan applications (admin-only decisions).
+	if includeAdminDecisions {
 		const regQuery = `
 		SELECT
 			u.id,
@@ -394,19 +394,21 @@ func (r *UserRepository) GetPendingApprovals(ctx context.Context, includeRegistr
 			}
 			result["registrationRequests"] = registrations
 		}
-	}
 
-	// Get pending loan requests
-	const loanQuery = `
+		// Get pending loan requests
+		const loanQuery = `
 		SELECT
 			l.id,
 			COALESCE(u."accountNo", ''),
 			COALESCE(u."nameEn", ''),
 			COALESCE(u."nameBn", ''),
 			l."principalAmount"::bigint,
+			l."totalInstallments",
+			l."installmentAmount"::bigint,
 			COALESCE(a."savingsBalance", 0)::bigint,
 			COALESCE(g.id, ''),
 			COALESCE(g."nameEn", ''),
+			COALESCE(g."accountNo", ''),
 			COALESCE(l.purpose, ''),
 			l."createdAt",
 			COALESCE((
@@ -427,40 +429,44 @@ func (r *UserRepository) GetPendingApprovals(ctx context.Context, includeRegistr
 		WHERE l.status = 'PENDING_APPROVAL'
 		ORDER BY l."createdAt" DESC
 	`
-	loanRows, err := r.db.Query(ctx, loanQuery)
-	if err == nil {
-		defer loanRows.Close()
-		// Derived per row; accounts.maxLoanAmount was never kept current.
-		_, maxLoanMultiplier, _ := r.getLoanPolicy(ctx)
-		loans := []map[string]interface{}{}
-		for loanRows.Next() {
-			var id, accountNo, memberName, memberNameBn, guarantorId, guarantorName, purpose, repaymentHistory string
-			var amount, currentDeposit int64
-			var createdAt time.Time
-			var previousLoans int
-			if err := loanRows.Scan(&id, &accountNo, &memberName, &memberNameBn, &amount, &currentDeposit,
-				&guarantorId, &guarantorName, &purpose, &createdAt, &previousLoans, &repaymentHistory); err != nil {
-				continue
+		loanRows, err := r.db.Query(ctx, loanQuery)
+		if err == nil {
+			defer loanRows.Close()
+			// Derived per row; accounts.maxLoanAmount was never kept current.
+			_, maxLoanMultiplier, _ := r.getLoanPolicy(ctx)
+			loans := []map[string]interface{}{}
+			for loanRows.Next() {
+				var id, accountNo, memberName, memberNameBn, guarantorId, guarantorName, guarantorAccountNo, purpose, repaymentHistory string
+				var amount, installmentAmount, currentDeposit int64
+				var createdAt time.Time
+				var totalInstallments, previousLoans int
+				if err := loanRows.Scan(&id, &accountNo, &memberName, &memberNameBn, &amount, &totalInstallments, &installmentAmount, &currentDeposit,
+					&guarantorId, &guarantorName, &guarantorAccountNo, &purpose, &createdAt, &previousLoans, &repaymentHistory); err != nil {
+					continue
+				}
+				maxEligible := money.MaxLoanAmount(currentDeposit, maxLoanMultiplier)
+				loans = append(loans, map[string]interface{}{
+					"id":                 id,
+					"accountNo":          accountNo,
+					"memberName":         memberName,
+					"memberNameBn":       memberNameBn,
+					"requestedAmount":    amount,
+					"totalInstallments":  totalInstallments,
+					"installmentAmount":  installmentAmount,
+					"currentDeposit":     currentDeposit,
+					"maxEligible":        maxEligible,
+					"guarantorId":        guarantorId,
+					"guarantorName":      guarantorName,
+					"guarantorAccountNo": guarantorAccountNo,
+					"guarantorApproved":  guarantorId != "",
+					"purpose":            purpose,
+					"requestDate":        createdAt.Format(time.RFC3339),
+					"previousLoans":      previousLoans,
+					"repaymentHistory":   repaymentHistory,
+				})
 			}
-			maxEligible := money.MaxLoanAmount(currentDeposit, maxLoanMultiplier)
-			loans = append(loans, map[string]interface{}{
-				"id":                id,
-				"accountNo":         accountNo,
-				"memberName":        memberName,
-				"memberNameBn":      memberNameBn,
-				"requestedAmount":   amount,
-				"currentDeposit":    currentDeposit,
-				"maxEligible":       maxEligible,
-				"guarantorId":       guarantorId,
-				"guarantorName":     guarantorName,
-				"guarantorApproved": guarantorId != "",
-				"purpose":           purpose,
-				"requestDate":       createdAt.Format(time.RFC3339),
-				"previousLoans":     previousLoans,
-				"repaymentHistory":  repaymentHistory,
-			})
+			result["loanRequests"] = loans
 		}
-		result["loanRequests"] = loans
 	}
 
 	const transactionRequestQuery = `
