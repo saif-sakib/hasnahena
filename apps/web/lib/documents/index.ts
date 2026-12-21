@@ -26,6 +26,11 @@ export type {
   StatementTxType,
   Tile,
   Tone,
+  RegistrationAddressData,
+  RegistrationNomineeData,
+  RegistrationDocumentItem,
+  MemberRegistrationData,
+  DocumentImageItem,
 } from './types';
 
 export {
@@ -53,6 +58,7 @@ export { buildReceipt } from './builders/receipt';
 export { buildLoanAgreement } from './builders/loan-agreement';
 export { buildStatement } from './builders/statement';
 export { buildMembershipCertificate } from './builders/membership-certificate';
+export { buildMemberRegistration } from './builders/member-registration';
 
 export { downloadDocumentPDF, renderHTML, renderPDF } from './export';
 

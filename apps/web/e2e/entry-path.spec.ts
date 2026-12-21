@@ -216,10 +216,14 @@ test.describe('the entry path', () => {
     await page.fill('#nomineeNid', '9876543210');
     await page.getByRole('button', { name: next, exact: true }).click();
 
-    await expect(page.getByRole('button', { name: submit })).toBeVisible();
+    await expect(page.locator('#nidFrontImage')).toBeAttached();
     for (const key of ['nidFrontImage', 'nidBackImage', 'memberPhotoImage', 'signatureImage']) {
       await page.setInputFiles(`#${key}`, { name: `${key}.png`, mimeType: 'image/png', buffer: PNG });
+      await expect(page.locator(`#${key}-slot img`)).toBeVisible();
     }
+    await page.getByRole('button', { name: next, exact: true }).click();
+
+    await expect(page.getByRole('button', { name: submit })).toBeVisible();
     await page.check('#agreeToTerms');
     await page.getByRole('button', { name: submit }).click();
   }

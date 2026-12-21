@@ -84,6 +84,7 @@ Bare JSON, no envelope ([ADR-005](decisions.md)); auth via `lib/server-auth.ts` 
 | POST | `/api/v1/admin/members/{id}/refile-documents` | **[ADR-040](decisions.md).** Move an admitted member's documents into `people/<accountNo>`; idempotent, 409 if not approved | approvals screen; the nightly sweep |
 | POST | `/api/v1/admin/members/{id}/reset-password` | **[ADR-036](decisions.md).** Staff-assisted reset for members (no email path); account number echoed back; revokes every session in the same transaction; password shown once | member detail screen |
 | POST | `/api/v1/admin/members/{id}/erase` | **FR-23, [ADR-033](decisions.md).** Anonymise (any posting) or delete (none) — counted, not chosen; 409 with an unsettled loan or guarantee; 400 unless the `accountNo` is echoed; revoke-all in the same transaction; deletes the Cloudinary assets | member detail screen |
+| GET | `/api/v1/admin/members/{id}/registration` | Admins only (`ADMIN`/`SUPER_ADMIN`); full member registration record (personal details, permanent/present addresses, nominee, branch/approver metadata, uploaded documents) for PDF export; 404 for unknown or non-member ids | member detail screen |
 
 ## Adding an endpoint
 

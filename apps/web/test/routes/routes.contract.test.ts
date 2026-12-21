@@ -25,6 +25,7 @@ import * as adminBranches from '@/app/api/v1/admin/branches/route';
 import * as adminMemberErase from '@/app/api/v1/admin/members/[id]/erase/route';
 import * as adminMemberResetPassword from '@/app/api/v1/admin/members/[id]/reset-password/route';
 import * as adminMemberRefileDocuments from '@/app/api/v1/admin/members/[id]/refile-documents/route';
+import * as adminMemberRegistration from '@/app/api/v1/admin/members/[id]/registration/route';
 import * as adminRetention from '@/app/api/v1/admin/retention/route';
 import * as authLogin from '@/app/api/v1/auth/login/route';
 import * as supportProxy from '@/app/api/v1/dashboard/support/[...path]/route';
@@ -144,6 +145,18 @@ const ROUTES: Array<{
     method: 'POST',
     handler: asHandler(adminMemberRefileDocuments.POST),
     path: '/api/v1/admin/members/no-such-member/refile-documents',
+    contract: {
+      roles: ADMINS,
+      context: { params: Promise.resolve({ id: 'no-such-member' }) },
+    },
+  },
+  {
+    // Full registration record with identity details and NID scans: admins only.
+    name: 'GET /api/v1/admin/members/[id]/registration',
+    file: 'v1/admin/members/[id]/registration',
+    method: 'GET',
+    handler: asHandler(adminMemberRegistration.GET),
+    path: '/api/v1/admin/members/no-such-member/registration',
     contract: {
       roles: ADMINS,
       context: { params: Promise.resolve({ id: 'no-such-member' }) },

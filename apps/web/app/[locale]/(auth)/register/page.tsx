@@ -28,8 +28,17 @@ import {
   Camera,
   X,
   ExternalLink,
+  ClipboardCheck,
+  Pencil,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { DateOfBirthInput } from '@/components/ui/date-of-birth-input';
@@ -64,10 +73,12 @@ const steps = [
   { id: 'address', icon: MapPin },
   { id: 'nominee', icon: Users },
   { id: 'documents', icon: FileText },
+  { id: 'review', icon: ClipboardCheck },
 ];
 
-/** The uploads-and-agreement step. Named because three code paths test for it. */
-const DOCUMENTS_STEP = steps.length - 1;
+/** The uploads step. Named because multiple code paths test for it. */
+const DOCUMENTS_STEP = 3;
+const REVIEW_STEP = steps.length - 1;
 
 const emailSchema = z.string().email();
 type AvailabilityState = 'idle' | 'checking' | 'available' | 'taken' | 'error';
@@ -185,7 +196,9 @@ const STEP_FIELDS = [
   ],
   // Step 2 — Nominee
   ['nomineeName', 'nomineeRelationship', 'nomineeNid', 'nomineePhone'],
-  // Step 3 — Documents and agreement
+  // Step 3 — Documents (uploads live in component state)
+  [],
+  // Step 4 — Review & agreement
   ['agreeToTerms'],
 ] as const satisfies ReadonlyArray<ReadonlyArray<RegisterFieldName>>;
 
@@ -233,6 +246,77 @@ function FieldError({ message }: { message?: string }) {
   );
 }
 
+function formatPreviewDate(value: string | undefined, isBn: boolean): string {
+  if (!value) return '';
+  const tag = isBn ? 'bn-BD' : 'en-GB';
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+  if (match) {
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const date = new Date(Date.UTC(year, month - 1, day));
+    if (!Number.isNaN(date.getTime())) {
+      return date.toLocaleDateString(tag, {
+        year: 'numeric',
+        month: 'short',
+        day: '2-digit',
+        timeZone: 'UTC',
+      });
+    }
+  }
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return value;
+  return parsed.toLocaleDateString(tag, {
+    year: 'numeric',
+    month: 'short',
+    day: '2-digit',
+  });
+}
+
+function ReviewSection({
+  title,
+  editLabel,
+  onEdit,
+  children,
+}: {
+  title: string;
+  editLabel: string;
+  onEdit: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="rounded-lg border bg-card p-4 sm:p-5">
+      <div className="mb-3 flex items-center justify-between gap-2 border-b pb-2.5">
+        <h4 className="text-base font-semibold">{title}</h4>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onEdit}
+          className="h-9 shrink-0 gap-1.5"
+        >
+          <Pencil className="h-3.5 w-3.5" aria-hidden />
+          {editLabel}
+        </Button>
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function ReviewFields({ items }: { items: Array<{ label: string; value: string }> }) {
+  return (
+    <dl className="grid gap-x-6 gap-y-2.5 sm:grid-cols-2">
+      {items.map((item) => (
+        <div key={item.label} className="min-w-0 border-b border-border/50 pb-2">
+          <dt className="text-xs text-muted-foreground">{item.label}</dt>
+          <dd className="mt-0.5 break-words text-sm font-medium text-foreground">{item.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 export default function RegisterPage() {
   const locale = useLocale();
   const isBn = locale === 'bn';
@@ -253,6 +337,8 @@ export default function RegisterPage() {
   >({});
   const [processingDocument, setProcessingDocument] = useState<RequiredDocumentKey | null>(null);
   const [draftRestored, setDraftRestored] = useState(false);
+  const [editingFromReview, setEditingFromReview] = useState(false);
+  const [enlargedPreviewKey, setEnlargedPreviewKey] = useState<RequiredDocumentKey | null>(null);
 
   // The age floor from Settings — the server enforces it; this copy tells the
   // applicant on step 1. Defaults to the server's default if the fetch fails.
@@ -279,6 +365,7 @@ export default function RegisterPage() {
   const errorBannerRef = useRef<HTMLDivElement | null>(null);
   const formTopRef = useRef<HTMLDivElement | null>(null);
   const hasMountedRef = useRef(false);
+  const submittingRef = useRef(false);
   // Cached verdicts, so returning to a value spends no extra rate-limit token.
   const availabilityCacheRef = useRef<Map<string, boolean>>(new Map());
 
@@ -312,9 +399,13 @@ export default function RegisterPage() {
   // The birthdate control is not an <input>, so read its value from the form.
   const watchedDateOfBirth = watch('dateOfBirth');
 
-  const stepTitles = isBn
-    ? ['ব্যক্তিগত তথ্য', 'ঠিকানা', 'নমিনী', 'নথি ও চুক্তি']
-    : ['Personal Info', 'Address', 'Nominee', 'Documents'];
+  const stepTitles = [
+    tReg('stepPersonal'),
+    tReg('stepAddress'),
+    tReg('stepNominee'),
+    tReg('stepDocuments'),
+    tReg('stepReview'),
+  ];
 
   // Back to Unmarried clears children, or the disabled field fails validation.
   useEffect(() => {
@@ -507,14 +598,47 @@ export default function RegisterPage() {
     };
   }, [watchedPhone, setError, clearErrors, errors.phone?.type, isBn, checkAvailability]);
 
+  const draftLoadedRef = useRef(false);
+  const currentStepRef = useRef(currentStep);
+  currentStepRef.current = currentStep;
+  const submitStageRef = useRef(submitStage);
+  submitStageRef.current = submitStage;
+
+  const persistDraft = useCallback(
+    (value: Partial<RegisterFormData>, step: number) => {
+      if (typeof window === 'undefined') return;
+      const hasContent = STEP_FIELDS.flat().some((field) => {
+        if (field === 'agreeToTerms') return false;
+        const v = value[field];
+        if (v === undefined || v === '' || (typeof v === 'number' && Number.isNaN(v))) {
+          return false;
+        }
+        return v !== BLANK_FORM[field];
+      });
+      if (!hasContent) return;
+
+      const { agreeToTerms: _agreed, ...persistable } = value;
+      void _agreed;
+      try {
+        window.localStorage.setItem(
+          draftStorageKey,
+          JSON.stringify({ data: persistable, currentStep: step, savedAt: Date.now() }),
+        );
+      } catch {
+        // Private browsing or a full quota. A lost draft is not worth a crash.
+      }
+    },
+    [draftStorageKey],
+  );
+
   // Restore a draft, if there is a fresh one.
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    const raw = window.localStorage.getItem(draftStorageKey);
-    if (!raw) return;
-
     try {
+      const raw = window.localStorage.getItem(draftStorageKey);
+      if (!raw) return;
+
       const parsed = JSON.parse(raw) as {
         data?: Partial<RegisterFormData>;
         currentStep?: number;
@@ -536,14 +660,30 @@ export default function RegisterPage() {
       setDraftRestored(true);
 
       if (typeof parsed.currentStep === 'number' && Number.isFinite(parsed.currentStep)) {
-        setCurrentStep(Math.min(Math.max(parsed.currentStep, 0), steps.length - 1));
+        // Never restore onto the review step: files and agreement are not persisted.
+        const restoredStep = Math.min(Math.max(parsed.currentStep, 0), DOCUMENTS_STEP);
+        currentStepRef.current = restoredStep;
+        setCurrentStep(restoredStep);
       }
     } catch {
       window.localStorage.removeItem(draftStorageKey);
+    } finally {
+      draftLoadedRef.current = true;
     }
   }, [draftStorageKey, reset]);
 
-  // Persist the draft, debounced.
+  const moveToStep = useCallback(
+    (step: number) => {
+      currentStepRef.current = step;
+      setCurrentStep(step);
+      if (draftLoadedRef.current && submitStageRef.current !== 'submitted') {
+        persistDraft(getValues(), step);
+      }
+    },
+    [getValues, persistDraft],
+  );
+
+  // Persist form changes, debounced, without cancelling on step transitions.
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
@@ -551,16 +691,8 @@ export default function RegisterPage() {
     const subscription = watch((value: Partial<RegisterFormData>) => {
       window.clearTimeout(timeoutId);
       timeoutId = window.setTimeout(() => {
-        const { agreeToTerms: _agreed, ...persistable } = value;
-        void _agreed;
-        try {
-          window.localStorage.setItem(
-            draftStorageKey,
-            JSON.stringify({ data: persistable, currentStep, savedAt: Date.now() }),
-          );
-        } catch {
-          // Private browsing or a full quota. A lost draft is not worth a crash.
-        }
+        if (!draftLoadedRef.current || submitStageRef.current === 'submitted') return;
+        persistDraft(value, currentStepRef.current);
       }, 400);
     });
 
@@ -568,7 +700,7 @@ export default function RegisterPage() {
       window.clearTimeout(timeoutId);
       subscription.unsubscribe();
     };
-  }, [watch, currentStep, draftStorageKey]);
+  }, [watch, persistDraft]);
 
   // Object URLs leak until revoked; read the current slots through a ref.
   const documentFilesRef = useRef(documentFiles);
@@ -587,9 +719,12 @@ export default function RegisterPage() {
     }
     // Name every field: reset() leaves DOM values alone for fields it is not given.
     reset(BLANK_FORM);
+    currentStepRef.current = 0;
     setCurrentStep(0);
     setDraftRestored(false);
+    setEditingFromReview(false);
     setSubmitError(null);
+    submittingRef.current = false;
     availabilityCacheRef.current.clear();
   }, [draftStorageKey, reset]);
 
@@ -663,44 +798,49 @@ export default function RegisterPage() {
     [checkAvailability, clearErrors, errors.email?.type, errors.phone?.type, isBn, setError],
   );
 
-  const onSubmit = async (data: RegisterFormData) => {
-    setSubmitError(null);
-    setSubmitStage('idle');
-
+  const validateDocuments = useCallback((): boolean => {
     const missingDocuments = flagMissingDocuments();
     if (missingDocuments.length > 0) {
       const missingLabels = missingDocuments.map((key) =>
         isBn ? DOCUMENT_LABELS[key].bn : DOCUMENT_LABELS[key].en,
       );
-      setSubmitError(
-        isBn
-          ? `নিবন্ধন সম্পন্ন করতে চারটি ছবিই দিতে হবে। বাকি আছে: ${missingLabels.join(', ')}`
-          : `All four document photos are required to complete registration. Still needed: ${missingLabels.join(', ')}`,
-      );
+      setSubmitError(tReg('documentsMissingError', { missing: missingLabels.join(', ') }));
       revealErrorSummary();
-      return;
+      return false;
     }
 
     if (Object.values(documentErrors).some(Boolean)) {
-      setSubmitError(
-        isBn
-          ? 'নথির ত্রুটিগুলো ঠিক করে আবার চেষ্টা করুন।'
-          : 'Please fix the document upload errors and try again.',
-      );
+      setSubmitError(tReg('documentsFixErrors'));
       revealErrorSummary();
-      return;
+      return false;
     }
 
-    const totalUploadBytes = REQUIRED_DOCUMENT_KEYS.reduce(
+    const bytes = REQUIRED_DOCUMENT_KEYS.reduce(
       (sum, key) => sum + (documentFiles[key]?.file.size ?? 0),
       0,
     );
-    if (totalUploadBytes > REGISTRATION_UPLOAD_LIMITS.TOTAL_BYTES) {
+    if (bytes > REGISTRATION_UPLOAD_LIMITS.TOTAL_BYTES) {
       setSubmitError(
-        isBn
-          ? `নথির মোট সাইজ ${formatFileSize(totalUploadBytes)} — সর্বোচ্চ ${REGISTRATION_UPLOAD_LIMITS.TOTAL_LABEL}। একটি ছবি সরিয়ে ছোট ছবি দিন।`
-          : `Your documents total ${formatFileSize(totalUploadBytes)}, above the ${REGISTRATION_UPLOAD_LIMITS.TOTAL_LABEL} limit. Replace one with a smaller photo.`,
+        tReg('documentsTooLargeError', {
+          total: formatFileSize(bytes),
+          limit: REGISTRATION_UPLOAD_LIMITS.TOTAL_LABEL,
+        }),
       );
+      revealErrorSummary();
+      return false;
+    }
+
+    return true;
+  }, [documentErrors, documentFiles, flagMissingDocuments, isBn, revealErrorSummary, tReg]);
+
+  const onSubmit = async (data: RegisterFormData) => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    setSubmitError(null);
+    setSubmitStage('idle');
+
+    if (!validateDocuments()) {
+      submittingRef.current = false;
       return;
     }
 
@@ -774,6 +914,7 @@ export default function RegisterPage() {
 
       if (!response.ok) {
         setSubmitStage('idle');
+        submittingRef.current = false;
 
         // Duplicate: say which field, and go to its step.
         if (response.status === 409) {
@@ -798,7 +939,8 @@ export default function RegisterPage() {
               ? 'এই ই-মেইল বা মোবাইল নম্বর দিয়ে ইতোমধ্যে নিবন্ধন করা হয়েছে। প্রথম ধাপে গিয়ে সংশোধন করুন।'
               : 'This email or phone number is already registered. Correct it on step 1 and try again.',
           );
-          setCurrentStep(0);
+          setEditingFromReview(false);
+          moveToStep(0);
           window.setTimeout(() => focusField(field), 350);
           return;
         }
@@ -870,6 +1012,7 @@ export default function RegisterPage() {
       );
       setSubmitStage('submitted');
     } catch {
+      submittingRef.current = false;
       setSubmitStage('idle');
       setSubmitError(
         isBn
@@ -903,7 +1046,7 @@ export default function RegisterPage() {
       return;
     }
 
-    let targetStep = steps.length - 1;
+    let targetStep = REVIEW_STEP;
     for (const [index, fields] of STEP_FIELDS.entries()) {
       if (errored.some((field) => (fields as readonly string[]).includes(field))) {
         targetStep = index;
@@ -911,14 +1054,15 @@ export default function RegisterPage() {
       }
     }
 
+    const missingDocuments = targetStep >= DOCUMENTS_STEP ? flagMissingDocuments() : [];
+    if (missingDocuments.length > 0 && targetStep > DOCUMENTS_STEP) {
+      targetStep = DOCUMENTS_STEP;
+    }
+
     const fieldsOnTarget = errored.filter((field) =>
       (STEP_FIELDS[targetStep] as readonly string[]).includes(field),
     );
     const labels = fieldsOnTarget.map((field) => getRegistrationFieldLabel(field, isBn ? 'bn' : 'en'));
-
-    // Uploads are component state, not schema fields: report them alongside
-    // schema errors the first time.
-    const missingDocuments = targetStep === DOCUMENTS_STEP ? flagMissingDocuments() : [];
     const documentLabels = missingDocuments.map((key) =>
       isBn ? DOCUMENT_LABELS[key].bn : DOCUMENT_LABELS[key].en,
     );
@@ -934,7 +1078,7 @@ export default function RegisterPage() {
           ? `${stepTitles[targetStep]} ধাপে এই তথ্যগুলো ঠিক করুন: ${allLabels.join(', ')}`
           : `Fix these on the "${stepTitles[targetStep]}" step: ${allLabels.join(', ')}`,
     );
-    setCurrentStep(targetStep);
+    moveToStep(targetStep);
 
     // One scroll, always to the summary (directly above the upload slots).
     revealErrorSummary();
@@ -944,23 +1088,25 @@ export default function RegisterPage() {
     setSubmitError(null);
 
     const fieldsToValidate = fieldsForStep(currentStep);
-    const isValid = await trigger(fieldsToValidate);
+    if (fieldsToValidate.length > 0) {
+      const isValid = await trigger(fieldsToValidate);
 
-    if (!isValid) {
-      // getFieldState reads the live state; `errors` is a tick behind trigger().
-      const badFields = fieldsToValidate.filter((field) => getFieldState(field).invalid);
-      const labels = badFields.map((field) => getRegistrationFieldLabel(field, isBn ? 'bn' : 'en'));
-      setSubmitError(
-        labels.length
-          ? isBn
-            ? `এই তথ্যগুলো ঠিক করুন: ${labels.join(', ')}`
-            : `Please correct: ${labels.join(', ')}`
-          : isBn
-            ? 'সব প্রয়োজনীয় ফিল্ড সঠিকভাবে পূরণ করুন।'
-            : 'Please fill all required fields correctly.',
-      );
-      revealErrorSummary();
-      return;
+      if (!isValid) {
+        // getFieldState reads the live state; `errors` is a tick behind trigger().
+        const badFields = fieldsToValidate.filter((field) => getFieldState(field).invalid);
+        const labels = badFields.map((field) => getRegistrationFieldLabel(field, isBn ? 'bn' : 'en'));
+        setSubmitError(
+          labels.length
+            ? isBn
+              ? `এই তথ্যগুলো ঠিক করুন: ${labels.join(', ')}`
+              : `Please correct: ${labels.join(', ')}`
+            : isBn
+              ? 'সব প্রয়োজনীয় ফিল্ড সঠিকভাবে পূরণ করুন।'
+              : 'Please fill all required fields correctly.',
+        );
+        revealErrorSummary();
+        return;
+      }
     }
 
     if (currentStep === 0) {
@@ -1004,22 +1150,83 @@ export default function RegisterPage() {
       }
     }
 
+    if (currentStep === DOCUMENTS_STEP && !validateDocuments()) {
+      return;
+    }
+
+    if (editingFromReview) {
+      for (const stepIdx of [0, 1, 2]) {
+        if (stepIdx === currentStep) continue;
+        const stepFields = fieldsForStep(stepIdx);
+        const valid = await trigger(stepFields);
+        if (!valid) {
+          const badFields = stepFields.filter((field) => getFieldState(field).invalid);
+          const labels = badFields.map((field) => getRegistrationFieldLabel(field, isBn ? 'bn' : 'en'));
+          setSubmitError(
+            labels.length
+              ? isBn
+                ? `${stepTitles[stepIdx]} ধাপে এই তথ্যগুলো ঠিক করুন: ${labels.join(', ')}`
+                : `Fix these on the "${stepTitles[stepIdx]}" step: ${labels.join(', ')}`
+              : isBn
+                ? 'সব প্রয়োজনীয় ফিল্ড সঠিকভাবে পূরণ করুন।'
+                : 'Please fill all required fields correctly.',
+          );
+          moveToStep(stepIdx);
+          revealErrorSummary();
+          return;
+        }
+      }
+
+      if (currentStep !== 2) {
+        const applicantNid = String(getValues('nidNumber') ?? '').trim();
+        const nomineeNid = String(getValues('nomineeNid') ?? '').trim();
+        if (applicantNid && nomineeNid && applicantNid === nomineeNid) {
+          const message = isBn
+            ? 'নমিনী আপনি নিজে হতে পারেন না। যিনি আপনার অবর্তমানে অ্যাকাউন্টটি পাবেন তাঁর এন.আই.ডি দিন।'
+            : 'The nominee cannot be you. Enter the NID of the person who should receive the account if you die.';
+          setError('nomineeNid', { type: 'manual', message });
+          setSubmitError(message);
+          moveToStep(2);
+          revealErrorSummary();
+          window.setTimeout(() => focusField('nomineeNid'), 350);
+          return;
+        }
+      }
+
+      if (currentStep !== DOCUMENTS_STEP && !validateDocuments()) {
+        moveToStep(DOCUMENTS_STEP);
+        return;
+      }
+
+      setEditingFromReview(false);
+      moveToStep(REVIEW_STEP);
+      return;
+    }
+
     if (currentStep < steps.length - 1) {
-      setCurrentStep(currentStep + 1);
+      moveToStep(currentStep + 1);
     }
   };
 
   const prevStep = () => {
     setSubmitError(null);
-    if (currentStep > 0) setCurrentStep(currentStep - 1);
+    setEditingFromReview(false);
+    if (currentStep > 0) moveToStep(currentStep - 1);
   };
 
   const goToStep = (index: number) => {
     // Backwards only; forward would skip per-step validation.
     if (index < currentStep) {
       setSubmitError(null);
-      setCurrentStep(index);
+      setEditingFromReview(false);
+      moveToStep(index);
     }
+  };
+
+  const editFromReview = (stepIndex: number) => {
+    setSubmitError(null);
+    setEditingFromReview(true);
+    moveToStep(stepIndex);
   };
 
   const documentFieldMeta: Array<{
@@ -1111,9 +1318,13 @@ export default function RegisterPage() {
   };
 
   const handleFormSubmit = (event: FormEvent<HTMLFormElement>) => {
-    if (currentStep < steps.length - 1) {
+    if (currentStep < REVIEW_STEP) {
       event.preventDefault();
       void nextStep();
+      return;
+    }
+    if (submittingRef.current) {
+      event.preventDefault();
       return;
     }
     void handleSubmit(onSubmit, onInvalidSubmit)(event);
@@ -1124,8 +1335,13 @@ export default function RegisterPage() {
     (sum, key) => sum + (documentFiles[key]?.file.size ?? 0),
     0,
   );
-  const isLastStep = currentStep === steps.length - 1;
+  const isLastStep = currentStep === REVIEW_STEP;
   const busy = isSubmitting || submitStage !== 'idle';
+  const previewValues = currentStep === REVIEW_STEP ? getValues() : null;
+  const enlargedMeta = enlargedPreviewKey
+    ? documentFieldMeta.find((meta) => meta.key === enlargedPreviewKey) ?? null
+    : null;
+  const enlargedSlot = enlargedPreviewKey ? documentFiles[enlargedPreviewKey] : null;
 
   // The confirmation screen replaces the form, so it cannot invite a second application.
   if (submitStage === 'submitted') {
@@ -1263,7 +1479,7 @@ export default function RegisterPage() {
           <div ref={formTopRef} className="scroll-mt-20" />
 
           {/* Progress */}
-          <div className="relative mb-6 sm:mb-10">
+          <div className="relative mx-2 mb-6 sm:mx-0 sm:mb-10">
             <div className="absolute left-0 top-5 z-0 h-1 w-full -translate-y-1/2 rounded-full bg-border sm:top-7" />
             <div
               className="absolute left-0 top-5 z-0 h-1 -translate-y-1/2 rounded-full bg-primary transition-all duration-500 ease-out sm:top-7"
@@ -1297,7 +1513,7 @@ export default function RegisterPage() {
                     </button>
                     <span
                       className={cn(
-                        'mt-2 max-w-16 text-center text-[11px] font-medium leading-tight sm:mt-3 sm:max-w-none sm:text-sm',
+                        'mt-2 max-w-[68px] break-words text-center text-[11px] font-medium leading-tight sm:mt-3 sm:max-w-none sm:text-sm',
                         index <= currentStep ? 'text-primary' : 'text-muted-foreground',
                       )}
                     >
@@ -1888,8 +2104,8 @@ export default function RegisterPage() {
                   </div>
                 )}
 
-                {/* Step 4: Documents & Agreement */}
-                {currentStep === 3 && (
+                {/* Step 4: Documents */}
+                {currentStep === DOCUMENTS_STEP && (
                   <div className="space-y-5">
                     <div className="flex flex-wrap items-baseline justify-between gap-2 border-b pb-3">
                       <h3 className="text-lg font-semibold">
@@ -1989,6 +2205,245 @@ export default function RegisterPage() {
                         );
                       })}
                     </div>
+                  </div>
+                )}
+
+                {/* Step 5: Review & Submit */}
+                {currentStep === REVIEW_STEP && previewValues && (
+                  <div className="space-y-5">
+                    <div className="border-b pb-3">
+                      <h3 className="text-lg font-semibold">{tReg('reviewHeading')}</h3>
+                      <p className="mt-1 text-sm text-muted-foreground">{tReg('reviewIntro')}</p>
+                    </div>
+
+                    <ReviewSection
+                      title={tReg('sectionPersonal')}
+                      editLabel={tReg('editSection')}
+                      onEdit={() => editFromReview(0)}
+                    >
+                      <ReviewFields
+                        items={[
+                          {
+                            label: getRegistrationFieldLabel('nameEn', isBn ? 'bn' : 'en'),
+                            value: previewValues.nameEn || tReg('notProvided'),
+                          },
+                          {
+                            label: getRegistrationFieldLabel('nameBn', isBn ? 'bn' : 'en'),
+                            value: previewValues.nameBn?.trim() || tReg('notProvided'),
+                          },
+                          {
+                            label: getRegistrationFieldLabel('fatherName', isBn ? 'bn' : 'en'),
+                            value: previewValues.fatherName || tReg('notProvided'),
+                          },
+                          {
+                            label: getRegistrationFieldLabel('motherName', isBn ? 'bn' : 'en'),
+                            value: previewValues.motherName || tReg('notProvided'),
+                          },
+                          {
+                            label: getRegistrationFieldLabel('phone', isBn ? 'bn' : 'en'),
+                            value: previewValues.phone || tReg('notProvided'),
+                          },
+                          {
+                            label: getRegistrationFieldLabel('email', isBn ? 'bn' : 'en'),
+                            value: previewValues.email || tReg('notProvided'),
+                          },
+                          {
+                            label: getRegistrationFieldLabel('nidNumber', isBn ? 'bn' : 'en'),
+                            value: previewValues.nidNumber || tReg('notProvided'),
+                          },
+                          {
+                            label: getRegistrationFieldLabel('gender', isBn ? 'bn' : 'en'),
+                            value:
+                              previewValues.gender === 'FEMALE'
+                                ? tReg('genderFemale')
+                                : previewValues.gender === 'OTHER'
+                                  ? tReg('genderOther')
+                                  : tReg('genderMale'),
+                          },
+                          {
+                            label: getRegistrationFieldLabel('dateOfBirth', isBn ? 'bn' : 'en'),
+                            value:
+                              formatPreviewDate(previewValues.dateOfBirth, isBn) ||
+                              tReg('notProvided'),
+                          },
+                          {
+                            label: getRegistrationFieldLabel('bloodGroup', isBn ? 'bn' : 'en'),
+                            value: previewValues.bloodGroup || tReg('notProvided'),
+                          },
+                          {
+                            label: getRegistrationFieldLabel('profession', isBn ? 'bn' : 'en'),
+                            value: previewValues.profession || tReg('notProvided'),
+                          },
+                          {
+                            label: getRegistrationFieldLabel('maritalStatus', isBn ? 'bn' : 'en'),
+                            value:
+                              previewValues.maritalStatus === 'MARRIED'
+                                ? tReg('maritalMarried')
+                                : tReg('maritalUnmarried'),
+                          },
+                          {
+                            label: getRegistrationFieldLabel('childrenCount', isBn ? 'bn' : 'en'),
+                            value: String(previewValues.childrenCount ?? 0),
+                          },
+                        ]}
+                      />
+                    </ReviewSection>
+
+                    <ReviewSection
+                      title={tReg('sectionAddress')}
+                      editLabel={tReg('editSection')}
+                      onEdit={() => editFromReview(1)}
+                    >
+                      <div className="space-y-4">
+                        <div>
+                          <h5 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                            {tReg('sectionPermanentAddress')}
+                          </h5>
+                          <ReviewFields
+                            items={[
+                              {
+                                label: tReg('addressHouseNo'),
+                                value: previewValues.permanentHouseNo || tReg('notProvided'),
+                              },
+                              {
+                                label: tReg('addressRoadNo'),
+                                value: previewValues.permanentRoadNo?.trim() || tReg('notProvided'),
+                              },
+                              {
+                                label: tReg('addressVillage'),
+                                value: previewValues.permanentVillage || tReg('notProvided'),
+                              },
+                              {
+                                label: tReg('addressUnion'),
+                                value: previewValues.permanentUnion || tReg('notProvided'),
+                              },
+                              {
+                                label: tReg('addressPoliceStation'),
+                                value: previewValues.permanentPoliceStation || tReg('notProvided'),
+                              },
+                              {
+                                label: tReg('addressDistrict'),
+                                value: previewValues.permanentDistrict || tReg('notProvided'),
+                              },
+                            ]}
+                          />
+                        </div>
+
+                        <div>
+                          <h5 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                            {tReg('sectionPresentAddress')}
+                          </h5>
+                          {previewValues.sameAsPermanent ?? true ? (
+                            <p className="text-sm font-medium text-foreground">
+                              {tReg('sameAsPermanentValue')}
+                            </p>
+                          ) : (
+                            <ReviewFields
+                              items={[
+                                {
+                                  label: tReg('addressHouseNo'),
+                                  value: previewValues.presentHouseNo || tReg('notProvided'),
+                                },
+                                {
+                                  label: tReg('addressRoadNo'),
+                                  value: previewValues.presentRoadNo?.trim() || tReg('notProvided'),
+                                },
+                                {
+                                  label: tReg('addressVillage'),
+                                  value: previewValues.presentVillage || tReg('notProvided'),
+                                },
+                                {
+                                  label: tReg('addressUnion'),
+                                  value: previewValues.presentUnion || tReg('notProvided'),
+                                },
+                                {
+                                  label: tReg('addressPoliceStation'),
+                                  value: previewValues.presentPoliceStation || tReg('notProvided'),
+                                },
+                                {
+                                  label: tReg('addressDistrict'),
+                                  value: previewValues.presentDistrict || tReg('notProvided'),
+                                },
+                              ]}
+                            />
+                          )}
+                        </div>
+                      </div>
+                    </ReviewSection>
+
+                    <ReviewSection
+                      title={tReg('sectionNominee')}
+                      editLabel={tReg('editSection')}
+                      onEdit={() => editFromReview(2)}
+                    >
+                      <ReviewFields
+                        items={[
+                          {
+                            label: getRegistrationFieldLabel('nomineeName', isBn ? 'bn' : 'en'),
+                            value: previewValues.nomineeName || tReg('notProvided'),
+                          },
+                          {
+                            label: getRegistrationFieldLabel(
+                              'nomineeRelationship',
+                              isBn ? 'bn' : 'en',
+                            ),
+                            value: previewValues.nomineeRelationship || tReg('notProvided'),
+                          },
+                          {
+                            label: getRegistrationFieldLabel('nomineeNid', isBn ? 'bn' : 'en'),
+                            value: previewValues.nomineeNid || tReg('notProvided'),
+                          },
+                          {
+                            label: getRegistrationFieldLabel('nomineePhone', isBn ? 'bn' : 'en'),
+                            value: previewValues.nomineePhone?.trim() || tReg('notProvided'),
+                          },
+                        ]}
+                      />
+                    </ReviewSection>
+
+                    <ReviewSection
+                      title={tReg('sectionDocuments')}
+                      editLabel={tReg('editSection')}
+                      onEdit={() => editFromReview(DOCUMENTS_STEP)}
+                    >
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        {documentFieldMeta.map((field) => {
+                          const slot = documentFiles[field.key];
+                          return (
+                            <div key={field.key} className="rounded-lg border bg-muted/20 p-3">
+                              <p className="mb-2 text-xs font-medium text-muted-foreground">
+                                {field.label}
+                              </p>
+                              {slot ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEnlargedPreviewKey(field.key)}
+                                    aria-label={tReg('previewImageAlt', { label: field.label })}
+                                    className="block w-full overflow-hidden rounded-md border bg-background focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary"
+                                  >
+                                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                                    <img
+                                      src={slot.previewUrl}
+                                      alt={tReg('previewImageAlt', { label: field.label })}
+                                      className="h-28 w-full object-contain"
+                                    />
+                                  </button>
+                                  <div className="mt-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                                    <span className="min-w-0 truncate">{slot.file.name}</span>
+                                    <span className="shrink-0 tabular-nums">
+                                      {formatFileSize(slot.file.size)}
+                                    </span>
+                                  </div>
+                                </>
+                              ) : (
+                                <p className="text-xs text-destructive">{tReg('notProvided')}</p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </ReviewSection>
 
                     <h3 className="border-b pb-3 text-lg font-semibold">{tReg('rulesHeading')}</h3>
 
@@ -2069,9 +2524,10 @@ export default function RegisterPage() {
                       key="next"
                       type="button"
                       onClick={nextStep}
+                      disabled={busy || processingDocument !== null}
                       className="h-12 gap-1 sm:h-10 sm:gap-2"
                     >
-                      {isBn ? 'পরবর্তী' : 'Next'}
+                      {editingFromReview ? tReg('saveAndReview') : isBn ? 'পরবর্তী' : 'Next'}
                       <ChevronRight className="h-4 w-4" />
                     </Button>
                   ) : (
@@ -2119,6 +2575,38 @@ export default function RegisterPage() {
           </p>
         </div>
       </main>
+
+      <Dialog
+        open={Boolean(enlargedPreviewKey && enlargedSlot)}
+        onOpenChange={(open) => {
+          if (!open) setEnlargedPreviewKey(null);
+        }}
+      >
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{enlargedMeta?.label}</DialogTitle>
+          </DialogHeader>
+          {enlargedSlot && (
+            <div className="max-h-[70vh] overflow-auto rounded-md border bg-muted/20 p-2">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={enlargedSlot.previewUrl}
+                alt={tReg('previewImageAlt', { label: enlargedMeta?.label ?? '' })}
+                className="mx-auto max-h-[64vh] w-auto object-contain"
+              />
+            </div>
+          )}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setEnlargedPreviewKey(null)}
+            >
+              {tReg('closePreview')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <footer className="mt-8 border-t py-6">
         <p className="text-center text-sm text-muted-foreground">

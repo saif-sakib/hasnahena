@@ -85,6 +85,64 @@ export interface MembershipCertificateData {
   address?: string;
 }
 
+export interface RegistrationAddressData {
+  houseNo?: string;
+  roadNo?: string;
+  village?: string;
+  union?: string;
+  policeStation?: string;
+  district?: string;
+}
+
+export interface RegistrationNomineeData {
+  name?: string;
+  relationship?: string;
+  nidNumber?: string;
+  phone?: string;
+}
+
+export interface RegistrationDocumentItem {
+  type: string;
+  url: string;
+  fileName?: string;
+  uploadedAt?: string;
+}
+
+export interface MemberRegistrationData {
+  /** Account number (ACC-KH-...) once approved; absent while pending. */
+  accountNo?: string;
+  /** Application number (APP-YYYY-NNNNNN). */
+  formNumber?: string;
+  status?: string;
+  nameEn: string;
+  fatherName?: string;
+  motherName?: string;
+  phone: string;
+  email?: string;
+  nidNumber?: string;
+  gender?: string;
+  bloodGroup?: string;
+  profession?: string;
+  dateOfBirth?: string;
+  maritalStatus?: string;
+  childrenCount?: number;
+  registeredAt?: string;
+  approvedAt?: string;
+  approvedByName?: string;
+  branchName?: string;
+  branchCode?: string;
+  permanentAddress?: RegistrationAddressData;
+  presentAddress?: RegistrationAddressData;
+  nominee?: RegistrationNomineeData;
+  documents?: RegistrationDocumentItem[];
+}
+
+export interface DocumentImageItem {
+  label: string;
+  src: string;
+  caption?: string;
+}
+
 // ---------------------------------------------------------------------------
 // Document model
 // ---------------------------------------------------------------------------
@@ -155,6 +213,8 @@ export type Block =
   | { kind: 'terms'; title: string; items: string[] }
   /** Empty-table placeholder. */
   | { kind: 'placeholder'; text: string }
+  /** Grid of labelled document photographs (e.g. NID scans, member photo). */
+  | { kind: 'images'; title: string; items: DocumentImageItem[]; emptyText?: string }
   /** Sign-off row; always kept together on one page. */
   | { kind: 'signatures'; signatures: Signature[] };
 

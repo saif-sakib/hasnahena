@@ -260,7 +260,40 @@
       "termsIntro": "The rules above are part of our full Terms & Conditions. Please read them before you complete your registration.",
       "termsLink": "Read the Terms & Conditions",
       "termsLinkAria": "Read the Terms & Conditions (opens in a new tab)",
-      "agreeToTerms": "I have read and agree to all the above rules and regulations and to the Terms & Conditions *"
+      "agreeToTerms": "I have read and agree to all the above rules and regulations and to the Terms & Conditions *",
+      "stepPersonal": "Personal",
+      "stepAddress": "Address",
+      "stepNominee": "Nominee",
+      "stepDocuments": "Documents",
+      "stepReview": "Review",
+      "reviewHeading": "Review Your Application",
+      "reviewIntro": "Please check every detail carefully before submitting. Use Edit on any section to make changes.",
+      "editSection": "Edit",
+      "saveAndReview": "Back to Review",
+      "sectionPersonal": "Personal Information",
+      "sectionAddress": "Address",
+      "sectionPermanentAddress": "Permanent Address",
+      "sectionPresentAddress": "Present Address",
+      "sameAsPermanentValue": "Same as permanent address",
+      "addressHouseNo": "House No",
+      "addressRoadNo": "Road No",
+      "addressVillage": "Village",
+      "addressUnion": "Union",
+      "addressPoliceStation": "Police Station",
+      "addressDistrict": "District",
+      "sectionNominee": "Nominee Information",
+      "sectionDocuments": "Uploaded Documents",
+      "genderMale": "Male",
+      "genderFemale": "Female",
+      "genderOther": "Other",
+      "maritalUnmarried": "Unmarried",
+      "maritalMarried": "Married",
+      "notProvided": "Not provided",
+      "documentsMissingError": "All four document photos are required to continue. Still needed: {missing}",
+      "documentsFixErrors": "Please fix the document upload errors before continuing.",
+      "documentsTooLargeError": "Your documents total {total}, above the {limit} limit. Replace one with a smaller photo.",
+      "previewImageAlt": "Preview of {label}",
+      "closePreview": "Close"
     },
     "forgot": {
       "errorTitle": "Error",
@@ -649,6 +682,11 @@
       "cancel": "Cancel",
       "submitted": "Submitted",
       "actionFailed": "Action failed"
+    },
+    "registrationPdf": {
+      "download": "Registration PDF",
+      "downloading": "Generating PDF…",
+      "downloadFailed": "Could not download the registration PDF. Please try again."
     }
   },
   "footer": {

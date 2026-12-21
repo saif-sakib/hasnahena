@@ -18,7 +18,7 @@ import {
   orgField,
 } from '../theme';
 import type { ColorName } from '../theme';
-import type { Block, Cell, DocumentModel, Field, Tone } from '../types';
+import type { Block, Cell, DocumentImageItem, DocumentModel, Field, Tone } from '../types';
 
 /** Points to millimetres. */
 const PT = 0.352778;
@@ -39,6 +39,17 @@ const TONE_COLOR: Record<Tone, ColorName> = {
 // ---------------------------------------------------------------------------
 // Logo
 // ---------------------------------------------------------------------------
+
+const SAFE_IMAGE_SRC_RE = /^(?:https?:\/\/|\/|data:image\/)/i;
+const IMAGE_MAX_EDGE_PX = 900;
+const IMAGE_FETCH_TIMEOUT_MS = 10_000;
+
+interface LoadedImage {
+  dataUrl: string;
+  width: number;
+  height: number;
+  format: 'JPEG' | 'PNG';
+}
 
 let logoPromise: Promise<string | null> | null = null;
 
@@ -63,6 +74,110 @@ function loadLogo(): Promise<string | null> {
   return logoPromise;
 }
 
+async function decodeImageForCanvas(
+  blob: Blob,
+): Promise<{ source: CanvasImageSource; width: number; height: number; close: () => void } | null> {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+      return {
+        source: bitmap,
+        width: bitmap.width,
+        height: bitmap.height,
+        close: () => bitmap.close(),
+      };
+    } catch {
+      // Fallback to <img> element decoding below.
+    }
+  }
+
+  return await new Promise((resolve) => {
+    const objectUrl = URL.createObjectURL(blob);
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      resolve({
+        source: img,
+        width: img.naturalWidth || img.width,
+        height: img.naturalHeight || img.height,
+        close: () => URL.revokeObjectURL(objectUrl),
+      });
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(null);
+    };
+    img.src = objectUrl;
+  });
+}
+
+async function loadDocumentImage(src: string): Promise<LoadedImage | null> {
+  const cleanSrc = src.trim();
+  if (!SAFE_IMAGE_SRC_RE.test(cleanSrc)) return null;
+  if (typeof fetch !== 'function' || typeof document === 'undefined') return null;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), IMAGE_FETCH_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(cleanSrc, {
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!response.ok) return null;
+
+    const blob = await response.blob();
+    const decoded = await decodeImageForCanvas(blob);
+    if (!decoded || decoded.width <= 0 || decoded.height <= 0) return null;
+
+    try {
+      const longEdge = Math.max(decoded.width, decoded.height);
+      const scale = longEdge > IMAGE_MAX_EDGE_PX ? IMAGE_MAX_EDGE_PX / longEdge : 1;
+      const width = Math.max(1, Math.round(decoded.width * scale));
+      const height = Math.max(1, Math.round(decoded.height * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(decoded.source, 0, 0, width, height);
+
+      return {
+        dataUrl: canvas.toDataURL('image/jpeg', 0.85),
+        width,
+        height,
+        format: 'JPEG',
+      };
+    } finally {
+      decoded.close();
+    }
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function loadDocumentImages(model: DocumentModel): Promise<Map<string, LoadedImage | null>> {
+  const urls = new Set<string>();
+  for (const block of model.blocks) {
+    if (block.kind !== 'images') continue;
+    for (const item of block.items) {
+      if (item.src?.trim()) urls.add(item.src.trim());
+    }
+  }
+  if (urls.size === 0) return new Map();
+
+  const entries = await Promise.all(
+    [...urls].map(async (url) => [url, await loadDocumentImage(url)] as const),
+  );
+  return new Map(entries);
+}
+
 // ---------------------------------------------------------------------------
 // Writer
 // ---------------------------------------------------------------------------
@@ -73,7 +188,8 @@ class PdfWriter {
 
   constructor(
     private readonly model: DocumentModel,
-    private readonly logo: string | null
+    private readonly logo: string | null,
+    private readonly loadedImages: Map<string, LoadedImage | null> = new Map(),
   ) {
     this.doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
     this.doc.setProperties({
@@ -555,6 +671,112 @@ class PdfWriter {
     this.y += height + 6;
   }
 
+  private drawImageUnavailable(x: number, y: number, w: number, h: number): void {
+    this.stroke('rule');
+    this.doc.setLineWidth(0.25);
+    this.doc.setLineDashPattern([1, 1], 0);
+    this.doc.rect(x, y, w, h, 'S');
+    this.doc.setLineDashPattern([], 0);
+    this.font(7.5, 'normal', 'inkFaint');
+    this.doc.text('Preview unavailable', x + w / 2, y + h / 2 + 1, { align: 'center' });
+  }
+
+  private images(block: Extract<Block, { kind: 'images' }>): void {
+    if (block.items.length === 0) {
+      // Reserve heading + placeholder together so the title never orphans on a page bottom.
+      this.ensure(8 + 26);
+      this.sectionTitle(block.title);
+      this.placeholder({
+        kind: 'placeholder',
+        text: block.emptyText || 'No documents on file.',
+      });
+      return;
+    }
+
+    const gap = 6;
+    const cardWidth = (CONTENT_WIDTH - gap) / 2;
+    const headerHeight = 6.5;
+    const framePadding = 2;
+    const imageBoxHeight = 44;
+
+    const rows: Array<{
+      rowItems: DocumentImageItem[];
+      captionLinesList: string[][];
+      cardHeight: number;
+    }> = [];
+
+    for (let i = 0; i < block.items.length; i += 2) {
+      const rowItems = block.items.slice(i, i + 2);
+      this.font(6.5, 'normal', 'inkSoft');
+      const captionLinesList = rowItems.map((item) =>
+        item.caption ? this.wrap(item.caption, cardWidth - framePadding * 2) : [],
+      );
+      const maxCaptionLines = Math.max(0, ...captionLinesList.map((lines) => lines.length));
+      const captionHeight = maxCaptionLines > 0 ? maxCaptionLines * lineHeight(6.5, 1.3) + 2 : 2;
+      const cardHeight = headerHeight + framePadding + imageBoxHeight + captionHeight;
+      rows.push({ rowItems, captionLinesList, cardHeight });
+    }
+
+    // Keep the section title on the same page as the first row of image cards.
+    this.ensure(8 + rows[0].cardHeight + 4);
+    this.sectionTitle(block.title);
+
+    for (const row of rows) {
+      this.ensure(row.cardHeight + 4);
+      const rowY = this.y;
+
+      row.rowItems.forEach((item, col) => {
+        const x = LEFT + col * (cardWidth + gap);
+        this.fill('paper');
+        this.stroke('rule');
+        this.doc.setLineWidth(0.2);
+        this.doc.rect(x, rowY, cardWidth, row.cardHeight, 'FD');
+
+        this.fill('brandTint');
+        this.doc.rect(x, rowY, cardWidth, headerHeight, 'FD');
+        this.font(7.5, 'bold', 'brandDark');
+        this.doc.text(
+          this.wrap(item.label, cardWidth - framePadding * 2)[0] ?? '',
+          x + framePadding,
+          rowY + 4.4,
+        );
+
+        const boxX = x + framePadding;
+        const boxY = rowY + headerHeight + framePadding;
+        const boxW = cardWidth - framePadding * 2;
+        const boxH = imageBoxHeight;
+
+        const loaded = this.loadedImages.get(item.src.trim()) ?? null;
+        if (loaded && loaded.width > 0 && loaded.height > 0) {
+          const scale = Math.min(boxW / loaded.width, boxH / loaded.height);
+          const drawW = loaded.width * scale;
+          const drawH = loaded.height * scale;
+          const drawX = boxX + (boxW - drawW) / 2;
+          const drawY = boxY + (boxH - drawH) / 2;
+          try {
+            this.doc.addImage(loaded.dataUrl, loaded.format, drawX, drawY, drawW, drawH);
+          } catch {
+            this.drawImageUnavailable(boxX, boxY, boxW, boxH);
+          }
+        } else {
+          this.drawImageUnavailable(boxX, boxY, boxW, boxH);
+        }
+
+        const captionLines = row.captionLinesList[col] ?? [];
+        if (captionLines.length > 0) {
+          this.font(6.5, 'normal', 'inkSoft');
+          captionLines.forEach((line, lineIdx) => {
+            this.doc.text(line, boxX, boxY + boxH + 3.2 + lineIdx * lineHeight(6.5, 1.3));
+          });
+        }
+      });
+
+      this.y = rowY + row.cardHeight + 4;
+    }
+
+    this.y += 2;
+  }
+
   private signatures(block: Extract<Block, { kind: 'signatures' }>): void {
     const count = block.signatures.length;
     if (count === 0) return;
@@ -603,6 +825,8 @@ class PdfWriter {
         return this.terms(block);
       case 'placeholder':
         return this.placeholder(block);
+      case 'images':
+        return this.images(block);
       case 'signatures':
         return this.signatures(block);
     }
@@ -617,13 +841,16 @@ class PdfWriter {
   }
 }
 
-/** Strip unencodable glyphs everywhere in the model at once. */
+/** Strip unencodable glyphs everywhere in the model at once, keeping image URLs intact. */
 function sanitize<T>(value: T): T {
   if (typeof value === 'string') return toPdfSafe(value) as unknown as T;
   if (Array.isArray(value)) return value.map(sanitize) as unknown as T;
   if (value && typeof value === 'object') {
     return Object.fromEntries(
-      Object.entries(value).map(([key, entry]) => [key, sanitize(entry)])
+      Object.entries(value).map(([key, entry]) => [
+        key,
+        key === 'src' ? entry : sanitize(entry),
+      ])
     ) as T;
   }
   return value;
@@ -631,6 +858,6 @@ function sanitize<T>(value: T): T {
 
 /** Render a document model to a paginated, text-selectable A4 PDF. */
 export async function renderPDF(model: DocumentModel): Promise<jsPDF> {
-  const logo = await loadLogo();
-  return new PdfWriter(sanitize(model), logo).render();
+  const [logo, loadedImages] = await Promise.all([loadLogo(), loadDocumentImages(model)]);
+  return new PdfWriter(sanitize(model), logo, loadedImages).render();
 }
