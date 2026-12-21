@@ -260,7 +260,40 @@
       "termsIntro": "উপরের নিয়মাবলী আমাদের সম্পূর্ণ শর্তাবলীর অংশ। নিবন্ধন সম্পন্ন করার আগে অনুগ্রহ করে তা পড়ে নিন।",
       "termsLink": "শর্তাবলী পড়ুন",
       "termsLinkAria": "শর্তাবলী পড়ুন (নতুন ট্যাবে খুলবে)",
-      "agreeToTerms": "আমি উপরের সকল নিয়মাবলী ও শর্তাবলী পড়েছি এবং মেনে চলতে সম্মত আছি *"
+      "agreeToTerms": "আমি উপরের সকল নিয়মাবলী ও শর্তাবলী পড়েছি এবং মেনে চলতে সম্মত আছি *",
+      "stepPersonal": "ব্যক্তিগত",
+      "stepAddress": "ঠিকানা",
+      "stepNominee": "নমিনী",
+      "stepDocuments": "নথিপত্র",
+      "stepReview": "পর্যালোচনা",
+      "reviewHeading": "আপনার আবেদন পর্যালোচনা করুন",
+      "reviewIntro": "জমা দেওয়ার আগে প্রতিটি তথ্য ভালোভাবে যাচাই করুন। কোনো তথ্য পরিবর্তন করতে সংশ্লিষ্ট অংশের সম্পাদনা বোতামে চাপুন।",
+      "editSection": "সম্পাদনা",
+      "saveAndReview": "পর্যালোচনায় ফিরুন",
+      "sectionPersonal": "ব্যক্তিগত তথ্য",
+      "sectionAddress": "ঠিকানা",
+      "sectionPermanentAddress": "স্থায়ী ঠিকানা",
+      "sectionPresentAddress": "বর্তমান ঠিকানা",
+      "sameAsPermanentValue": "স্থায়ী ঠিকানার সাথে একই",
+      "addressHouseNo": "বাড়ী নং",
+      "addressRoadNo": "রোড নং",
+      "addressVillage": "গ্রাম",
+      "addressUnion": "ইউনিয়ন",
+      "addressPoliceStation": "থানা",
+      "addressDistrict": "জেলা",
+      "sectionNominee": "নমিনী তথ্য",
+      "sectionDocuments": "আপলোডকৃত নথি",
+      "genderMale": "পুরুষ",
+      "genderFemale": "মহিলা",
+      "genderOther": "অন্যান্য",
+      "maritalUnmarried": "অবিবাহিত",
+      "maritalMarried": "বিবাহিত",
+      "notProvided": "দেওয়া হয়নি",
+      "documentsMissingError": "পরবর্তী ধাপে যেতে চারটি ছবিই দিতে হবে। বাকি আছে: {missing}",
+      "documentsFixErrors": "পরবর্তী ধাপে যাওয়ার আগে নথির ত্রুটিগুলো ঠিক করুন।",
+      "documentsTooLargeError": "নথির মোট সাইজ {total} — সর্বোচ্চ {limit}। একটি ছবি সরিয়ে ছোট ছবি দিন।",
+      "previewImageAlt": "{label}-এর প্রিভিউ",
+      "closePreview": "বন্ধ করুন"
     },
     "forgot": {
       "errorTitle": "ত্রুটি",
@@ -649,6 +682,11 @@
       "cancel": "বাতিল",
       "submitted": "জমা দেওয়ার সময়",
       "actionFailed": "কাজটি সম্পন্ন করা যায়নি"
+    },
+    "registrationPdf": {
+      "download": "নিবন্ধন পিডিএফ",
+      "downloading": "পিডিএফ তৈরি হচ্ছে…",
+      "downloadFailed": "নিবন্ধন পিডিএফ ডাউনলোড করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।"
     }
   },
   "footer": {

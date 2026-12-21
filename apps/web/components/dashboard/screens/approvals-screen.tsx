@@ -13,6 +13,7 @@ import {
   Building2,
   Eye,
   Download,
+  FileDown,
 } from "lucide-react";
 import {
   Dialog,
@@ -233,12 +234,16 @@ function RegistrationRow({
   onApprove: () => void;
   onReject: () => void;
 }) {
+  const tRegPdf = useTranslations("dashboard.registrationPdf");
   const [expanded, setExpanded] = useState(false);
   const [previewDocument, setPreviewDocument] =
     useState<RegistrationDocument | null>(null);
   const [downloadingDocumentKey, setDownloadingDocumentKey] = useState<
     string | null
   >(null);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const downloadingPdfRef = useRef(false);
 
   const formatAddress = (addr: RegistrationRequest["permanentAddress"]) => {
     if (!addr) return "-";
@@ -288,6 +293,58 @@ function RegistrationRow({
       );
     } finally {
       setDownloadingDocumentKey(null);
+    }
+  };
+
+  const handleDownloadRegistrationPdf = async () => {
+    if (downloadingPdfRef.current) return;
+    downloadingPdfRef.current = true;
+    setDownloadingPdf(true);
+    setPdfError(null);
+    try {
+      const { buildMemberRegistration, downloadDocumentPDF, fetchOrgSettings } =
+        await import("@/lib/documents");
+      const orgSettings = await fetchOrgSettings();
+      const model = buildMemberRegistration(
+        {
+          accountNo: item.accountNo || undefined,
+          formNumber: item.id,
+          status: "PENDING",
+          nameEn: item.name,
+          fatherName: item.fatherName,
+          motherName: item.motherName,
+          phone: item.phone,
+          email: item.email,
+          nidNumber: item.nidNumber,
+          gender: item.gender,
+          bloodGroup: item.bloodGroup,
+          profession: item.profession,
+          dateOfBirth: item.dateOfBirth,
+          maritalStatus: item.maritalStatus,
+          childrenCount: item.childrenCount,
+          registeredAt: item.requestDate,
+          permanentAddress: item.permanentAddress,
+          presentAddress: item.presentAddress,
+          nominee: item.nominee,
+          documents: normalizedDocuments.map((doc) => ({
+            type: doc.type || "document",
+            url: doc.url,
+            fileName: doc.fileName,
+            uploadedAt: doc.uploadedAt,
+          })),
+        },
+        orgSettings,
+      );
+      await downloadDocumentPDF(model);
+    } catch (err) {
+      setPdfError(
+        err instanceof Error && err.message
+          ? err.message
+          : tRegPdf("downloadFailed"),
+      );
+    } finally {
+      downloadingPdfRef.current = false;
+      setDownloadingPdf(false);
     }
   };
 
@@ -363,6 +420,31 @@ function RegistrationRow({
       {expanded && (
         <tr className="bg-gray-50">
           <td colSpan={5} className="px-4 py-3">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 pb-2">
+              <span className="text-xs font-mono text-gray-500">{item.id}</span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={downloadingPdf}
+                onClick={() => void handleDownloadRegistrationPdf()}
+                className="h-8 gap-1.5 bg-white text-xs"
+              >
+                {downloadingPdf ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FileDown className="h-3.5 w-3.5" />
+                )}
+                {downloadingPdf
+                  ? tRegPdf("downloading")
+                  : tRegPdf("download")}
+              </Button>
+            </div>
+            {pdfError && (
+              <p role="alert" className="mb-3 text-xs text-red-600">
+                {pdfError}
+              </p>
+            )}
             <div className="grid gap-3 text-sm md:grid-cols-3">
               <div>
                 <span className="text-gray-500">NID:</span>{" "}

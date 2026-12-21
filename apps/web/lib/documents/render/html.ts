@@ -15,6 +15,10 @@ import {
 } from '../theme';
 import type { Block, Cell, DocumentModel, Tone } from '../types';
 
+const SAFE_IMAGE_SRC_RE = /^(?:https?:\/\/|\/|data:image\/)/i;
+
+const isSafeImageSrc = (src: string): boolean => SAFE_IMAGE_SRC_RE.test(src.trim());
+
 const toneClass = (tone?: Tone): string => (tone && tone !== 'default' ? ` ${tone}` : '');
 
 const cellHtml = (cell: Cell, align?: 'left' | 'right'): string => {
@@ -133,6 +137,31 @@ function renderBlock(block: Block): string {
 
     case 'placeholder':
       return `<div class="empty-state">${esc(block.text)}</div>`;
+
+    case 'images':
+      return `
+    <section class="panel">
+      <div class="panel-title">${esc(block.title)}</div>
+      ${block.items.length === 0
+        ? `<div class="empty-state">${esc(block.emptyText || 'No documents on file.')}</div>`
+        : `<div class="doc-images">
+        ${block.items
+          .map((item) => {
+            const safeSrc = isSafeImageSrc(item.src) ? item.src.trim() : '';
+            return `
+          <div class="doc-image-card">
+            <div class="doc-image-label">${esc(item.label)}</div>
+            <div class="doc-image-frame">
+              ${safeSrc
+                ? `<img src="${esc(safeSrc)}" alt="${esc(item.label)}" />`
+                : `<span class="doc-image-missing">Preview unavailable</span>`}
+            </div>
+            ${item.caption ? `<div class="doc-image-caption">${esc(item.caption)}</div>` : ''}
+          </div>`;
+          })
+          .join('')}
+      </div>`}
+    </section>`;
 
     case 'signatures':
       return `
@@ -293,6 +322,28 @@ const styles = (): string => `
   .empty-state {
     margin-top: 12px; padding: 26px; text-align: center;
     border: 1px dashed var(--rule); border-radius: 4px; color: var(--ink-faint); font-size: 11.5px;
+  }
+
+  /* document images */
+  .doc-images { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-top: 6px; }
+  .doc-image-card {
+    border: 1px solid var(--rule); border-radius: 4px; background: #fff;
+    overflow: hidden; break-inside: avoid; page-break-inside: avoid;
+  }
+  .doc-image-label {
+    background: var(--brand-tint); color: var(--brand-dark);
+    font-size: 9.5px; font-weight: 700; padding: 5px 8px;
+    border-bottom: 1px solid var(--rule);
+  }
+  .doc-image-frame {
+    height: 44mm; padding: 6px; display: flex; align-items: center; justify-content: center;
+    background: var(--panel);
+  }
+  .doc-image-frame img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+  .doc-image-missing { font-size: 10px; color: var(--ink-faint); }
+  .doc-image-caption {
+    padding: 4px 8px 6px; font-size: 9px; color: var(--ink-soft);
+    border-top: 1px solid var(--rule-soft);
   }
 
   /* certificate */

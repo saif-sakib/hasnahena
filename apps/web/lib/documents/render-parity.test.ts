@@ -5,6 +5,7 @@ import {
   buildStatement,
   buildLoanAgreement,
   buildMembershipCertificate,
+  buildMemberRegistration,
   renderHTML,
   renderPDF,
   type DocumentModel,
@@ -134,6 +135,65 @@ const DOCUMENTS: Array<[string, () => DocumentModel]> = [
         address: 'Bhekutia, Sadar, Jashore',
       }),
   ],
+  [
+    'member registration',
+    () =>
+      buildMemberRegistration({
+        accountNo: 'ACC-KH-33001',
+        formNumber: 'APP-2026-000001',
+        status: 'ACTIVE',
+        nameEn: 'Rahima Khatun',
+        fatherName: 'Abdul Hamid',
+        motherName: 'Amina Begum',
+        phone: '01712345678',
+        email: 'rahima@example.com',
+        nidNumber: '1234567890',
+        gender: 'FEMALE',
+        bloodGroup: 'O+',
+        profession: 'Tailor',
+        dateOfBirth: '1992-05-10T00:00:00.000Z',
+        maritalStatus: 'MARRIED',
+        childrenCount: 2,
+        registeredAt: '2026-01-10T08:00:00.000Z',
+        approvedAt: '2026-01-12T10:00:00.000Z',
+        approvedByName: 'Md. Karim',
+        branchName: 'Jashore Sadar',
+        branchCode: 'KH',
+        permanentAddress: {
+          houseNo: '12',
+          roadNo: '3',
+          village: 'Bhekutia',
+          union: 'Sadar',
+          policeStation: 'Kotwali',
+          district: 'Jashore',
+        },
+        presentAddress: {
+          houseNo: '18',
+          village: 'Chanchra',
+          union: 'Sadar',
+          policeStation: 'Kotwali',
+          district: 'Jashore',
+        },
+        nominee: {
+          name: 'Abdul Karim',
+          relationship: 'Husband',
+          nidNumber: '9876543210',
+          phone: '01812345678',
+        },
+        documents: [
+          {
+            type: 'member_photo',
+            url: 'https://res.cloudinary.com/demo/image/upload/photo.jpg',
+            uploadedAt: '2026-01-10T08:00:00.000Z',
+          },
+          {
+            type: 'nid_front',
+            url: 'https://res.cloudinary.com/demo/image/upload/nid-front.jpg',
+            uploadedAt: '2026-01-10T08:00:00.000Z',
+          },
+        ],
+      }),
+  ],
 ];
 
 describe.each(DOCUMENTS)('%s renders the same content to both outputs', (_name, build) => {
@@ -203,5 +263,21 @@ describe('HTML escaping', () => {
     // …and the reader still sees the real text once the browser decodes it.
     expect(textFromHTML(html)).toContain('<script>alert(1)</script>');
     expect(textFromHTML(html)).toContain('"quoted" & <bold>');
+  });
+
+  it('strips unsafe image URLs while escaping labels and preserving safe URLs', () => {
+    const model = buildMemberRegistration({
+      nameEn: 'Rahima Khatun',
+      phone: '01712345678',
+      formNumber: 'APP-2026-000005',
+      documents: [
+        { type: 'member_photo', url: 'javascript:alert(1)' },
+        { type: 'nid_front', url: 'https://res.cloudinary.com/demo/image/upload/nid.jpg' },
+      ],
+    });
+    const html = renderHTML(model);
+    expect(html).not.toContain('javascript:alert(1)');
+    expect(html).toContain('Preview unavailable');
+    expect(html).toContain('https://res.cloudinary.com/demo/image/upload/nid.jpg');
   });
 });

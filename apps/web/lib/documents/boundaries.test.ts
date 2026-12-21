@@ -9,6 +9,7 @@ import {
   buildReceipt,
   buildLoanAgreement,
   buildMembershipCertificate,
+  buildMemberRegistration,
   renderHTML,
   renderPDF,
   type Block,
@@ -170,6 +171,67 @@ describe('pagination', () => {
       }
     }
     expect(positions, 'no text positions were found, so this proved nothing').toBeGreaterThan(100);
+  });
+
+  it('keeps the Submitted Documents heading with its first row of cards', async () => {
+    const model = buildMemberRegistration({
+      accountNo: 'ACC-KH-99971',
+      formNumber: 'APP-2099-990071',
+      status: 'ACTIVE',
+      registeredAt: '2026-12-21T09:40:00.000Z',
+      approvedAt: '2026-02-01T10:00:00.000Z',
+      approvedByName: 'Capture Admin',
+      branchName: 'Jashore Sadar Branch',
+      branchCode: 'CAP',
+      nameEn: 'Md. Approved Applicant',
+      fatherName: 'Md. Rahim Mia',
+      motherName: 'Saleha Begum',
+      phone: '01899980011',
+      email: 'approved@example.test',
+      nidNumber: '8899000071',
+      dateOfBirth: '1989-05-14T00:00:00.000Z',
+      gender: 'MALE',
+      bloodGroup: 'B+',
+      profession: 'Business Owner',
+      maritalStatus: 'MARRIED',
+      childrenCount: 2,
+      permanentAddress: {
+        houseNo: '14',
+        roadNo: '5',
+        village: 'Bhekutia',
+        union: 'Sadar',
+        policeStation: 'Kotwali',
+        district: 'Jashore',
+      },
+      presentAddress: {
+        houseNo: '28B',
+        roadNo: '12',
+        village: 'Chanchra',
+        union: 'Chanchra',
+        policeStation: 'Kotwali',
+        district: 'Jashore',
+      },
+      nominee: {
+        name: 'Ayesha Khatun',
+        relationship: 'Wife',
+        nidNumber: '8899000097',
+        phone: '01899980099',
+      },
+      documents: [
+        { type: 'member_photo', url: 'https://res.cloudinary.com/demo/image/upload/photo.jpg' },
+        { type: 'nid_front', url: 'https://res.cloudinary.com/demo/image/upload/front.jpg' },
+        { type: 'nid_back', url: 'https://res.cloudinary.com/demo/image/upload/back.jpg' },
+        { type: 'signature', url: 'https://res.cloudinary.com/demo/image/upload/sig.jpg' },
+      ],
+    });
+
+    const pdf = await renderPDF(model);
+    const pages = (pdf as never as { internal: { pages: string[][] } }).internal.pages;
+    const docsPage = pages.find(
+      (page) => Array.isArray(page) && page.join(' ').includes('(SUBMITTED DOCUMENTS)'),
+    );
+    expect(docsPage, 'Submitted Documents section header was not rendered').toBeDefined();
+    expect(docsPage!.join(' ')).toContain('(Member Photo)');
   });
 });
 
@@ -354,6 +416,25 @@ describe('English-only enforcement (ADR-012)', () => {
         }
       }
     }
+
+    const regModel = buildMemberRegistration({
+      accountNo: 'ACC-KH-33001',
+      formNumber: 'APP-2026-000001',
+      nameEn: 'Rahima খাতুন',
+      phone: '01712345678',
+      permanentAddress: { district: 'যশোর' },
+      documents: [{ type: 'member_photo', url: 'https://res.cloudinary.com/demo/image/upload/photo.jpg' }],
+    }, { nameEn: 'Hasnahena Foundation', name: 'হাসনাহেনা ফাউন্ডেশন' });
+
+    const regPdf = await renderPDF(regModel);
+    for (const page of (regPdf as never as { internal: { pages: string[][] } }).internal.pages) {
+      if (!Array.isArray(page)) continue;
+      for (const op of page) {
+        for (const m of op.matchAll(/\(((?:\\.|[^\\()])*)\)\s*Tj/g)) {
+          expect(m[1], 'Bengali reached a registration PDF text operator').not.toMatch(/[ঀ-৿]/);
+        }
+      }
+    }
   });
 });
 
@@ -408,6 +489,21 @@ describe('document numbers (ADR-013)', () => {
         memberSince: '2024-03-15T00:00:00.000Z',
       }).documentId,
     ).toBe('CERT-ACC-KH-33001');
+    expect(
+      buildMemberRegistration({
+        nameEn: 'A',
+        phone: '01712345678',
+        accountNo: 'ACC-KH-33001',
+        formNumber: 'APP-2026-000001',
+      }).documentId,
+    ).toBe('REG-ACC-KH-33001');
+    expect(
+      buildMemberRegistration({
+        nameEn: 'A',
+        phone: '01712345678',
+        formNumber: 'APP-2026-000001',
+      }).documentId,
+    ).toBe('REG-APP-2026-000001');
   });
 
   it('never prints an id built from a clock', () => {
@@ -416,6 +512,7 @@ describe('document numbers (ADR-013)', () => {
     const ids = [
       statementWith([], 0).documentId,
       buildMembershipCertificate({ memberName: 'A', accountNo: 'ACC-KH-33001', memberSince: '2024-03-15' }).documentId,
+      buildMemberRegistration({ nameEn: 'A', phone: '01712345678', accountNo: 'ACC-KH-33001' }).documentId,
     ];
     for (const id of ids) {
       expect(id).not.toMatch(/\d{10,}/);

@@ -5,6 +5,7 @@ import {
   buildStatement,
   buildLoanAgreement,
   buildMembershipCertificate,
+  buildMemberRegistration,
   type Block,
   type DocumentModel,
 } from './index';
@@ -49,6 +50,14 @@ export function visibleText(model: DocumentModel): string[] {
         break;
       case 'placeholder':
         out.push(block.text);
+        break;
+      case 'images':
+        out.push(block.title);
+        if (block.items.length === 0 && block.emptyText) out.push(block.emptyText);
+        for (const item of block.items) {
+          out.push(item.label);
+          if (item.caption) out.push(item.caption);
+        }
         break;
       case 'signatures':
         for (const s of block.signatures) out.push(s.role, s.who ?? '');
@@ -344,6 +353,130 @@ describe('buildMembershipCertificate', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Member registration record
+// ---------------------------------------------------------------------------
+
+const REGISTRATION = {
+  accountNo: 'ACC-KH-33001',
+  formNumber: 'APP-2026-000001',
+  status: 'ACTIVE',
+  nameEn: 'Rahima Khatun',
+  fatherName: 'Abdul Hamid',
+  motherName: 'Amina Begum',
+  phone: '01712345678',
+  email: 'rahima@example.com',
+  nidNumber: '1234567890',
+  gender: 'FEMALE',
+  bloodGroup: 'O+',
+  profession: 'Tailor',
+  dateOfBirth: '1992-05-10T00:00:00.000Z',
+  maritalStatus: 'MARRIED',
+  childrenCount: 2,
+  registeredAt: '2026-01-10T08:00:00.000Z',
+  approvedAt: '2026-01-12T10:00:00.000Z',
+  approvedByName: 'Md. Karim',
+  branchName: 'Jashore Sadar',
+  branchCode: 'KH',
+  permanentAddress: {
+    houseNo: '12',
+    roadNo: '3',
+    village: 'Bhekutia',
+    union: 'Sadar',
+    policeStation: 'Kotwali',
+    district: 'Jashore',
+  },
+  presentAddress: {
+    houseNo: '12',
+    roadNo: '3',
+    village: 'Bhekutia',
+    union: 'Sadar',
+    policeStation: 'Kotwali',
+    district: 'Jashore',
+  },
+  nominee: {
+    name: 'Abdul Karim',
+    relationship: 'Husband',
+    nidNumber: '9876543210',
+    phone: '01812345678',
+  },
+  documents: [
+    { type: 'nid_back', url: 'https://res.cloudinary.com/demo/image/upload/nid-back.jpg', uploadedAt: '2026-01-10T08:00:00.000Z' },
+    { type: 'member_photo', url: 'https://res.cloudinary.com/demo/image/upload/photo.jpg', uploadedAt: '2026-01-10T08:00:00.000Z' },
+    { type: 'nid_front', url: 'https://res.cloudinary.com/demo/image/upload/nid-front.jpg', uploadedAt: '2026-01-10T08:00:00.000Z' },
+    { type: 'member_signature', url: 'https://res.cloudinary.com/demo/image/upload/sig.jpg', uploadedAt: '2026-01-10T08:00:00.000Z' },
+  ],
+};
+
+describe('buildMemberRegistration', () => {
+  it('prints approved member summary, personal details, nominee, and sorted documents', () => {
+    const model = buildMemberRegistration(REGISTRATION);
+    expect(model.title).toBe('Member Registration Record');
+    expect(model.refLabel).toBe('Account No');
+    expect(model.refValue).toBe('ACC-KH-33001');
+    expect(model.documentId).toBe('REG-ACC-KH-33001');
+    expect(fieldValue(model, 'Application No')).toBe('APP-2026-000001');
+    expect(fieldValue(model, 'Assigned office')).toBe('Jashore Sadar (KH)');
+    expect(fieldValue(model, 'Full name')).toBe('Rahima Khatun');
+    expect(fieldValue(model, 'Nominee name')).toBe('Abdul Karim');
+
+    const images = findBlock(model, 'images');
+    expect(images?.items.map((item) => item.label)).toEqual([
+      'Member Photo',
+      'NID Front',
+      'NID Back',
+      'Member Signature',
+    ]);
+  });
+
+  it('uses Application No as the reference for a pending applicant', () => {
+    const model = buildMemberRegistration({
+      ...REGISTRATION,
+      accountNo: undefined,
+      status: 'PENDING',
+      approvedAt: undefined,
+      approvedByName: undefined,
+      branchName: undefined,
+      branchCode: undefined,
+    });
+    expect(model.refLabel).toBe('Application No');
+    expect(model.refValue).toBe('APP-2026-000001');
+    expect(model.documentId).toBe('REG-APP-2026-000001');
+  });
+
+  it('collapses present address when identical to permanent and expands when different', () => {
+    const sameModel = buildMemberRegistration(REGISTRATION);
+    const samePresent = sameModel.blocks.find(
+      (b): b is Extract<Block, { kind: 'fields' }> => b.kind === 'fields' && b.title === 'Present Address',
+    );
+    expect(samePresent?.fields).toEqual([
+      { label: 'Address', value: 'Same as permanent address', wide: true },
+    ]);
+
+    const diffModel = buildMemberRegistration({
+      ...REGISTRATION,
+      presentAddress: { ...REGISTRATION.presentAddress, village: 'Chanchra' },
+    });
+    const diffPresent = diffModel.blocks.find(
+      (b): b is Extract<Block, { kind: 'fields' }> => b.kind === 'fields' && b.title === 'Present Address',
+    );
+    expect(diffPresent?.fields.find((f) => f.label === 'Village')?.value).toBe('Chanchra');
+  });
+
+  it('shows a clear placeholder when no documents are attached and survives missing optionals', () => {
+    const model = buildMemberRegistration({
+      nameEn: 'Rahima Khatun',
+      phone: '01712345678',
+      formNumber: 'APP-2026-000002',
+      documents: [],
+    });
+    const images = findBlock(model, 'images');
+    expect(images?.items).toHaveLength(0);
+    expect(images?.emptyText).toBe('No registration documents on file.');
+    expect(visibleText(model).join(' ')).not.toMatch(/\bundefined\b|\bnull\b|\bNaN\b/);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Properties every document shares
 // ---------------------------------------------------------------------------
 
@@ -352,6 +485,7 @@ const ALL: Array<[string, () => DocumentModel]> = [
   ['statement', () => buildStatement(STATEMENT)],
   ['loan agreement', () => buildLoanAgreement(LOAN)],
   ['membership certificate', () => buildMembershipCertificate(CERT)],
+  ['member registration', () => buildMemberRegistration(REGISTRATION)],
 ];
 
 describe.each(ALL)('every document (%s)', (_name, build) => {
@@ -427,6 +561,12 @@ describe('a document identifies the member exactly once', () => {
     expect([...new Set(labels)]).toEqual(['Account No']);
   });
 
+  it('the member registration record gives it a single name', () => {
+    const labels = occurrencesOfAccountNo(buildMemberRegistration({ ...REGISTRATION, accountNo: ACCOUNT_NO }));
+    expect(labels.length).toBeGreaterThan(0);
+    expect([...new Set(labels)]).toEqual(['Account No']);
+  });
+
   // The name itself, in one place, so a rename shows up here as a decision
   // rather than as four quiet edits.
   it('never calls it a member id', () => {
@@ -435,6 +575,7 @@ describe('a document identifies the member exactly once', () => {
       buildMembershipCertificate({ ...CERT, accountNo: ACCOUNT_NO }),
       buildReceipt({ ...RECEIPT, accountNo: ACCOUNT_NO }),
       buildLoanAgreement({ ...LOAN, accountNo: ACCOUNT_NO }),
+      buildMemberRegistration({ ...REGISTRATION, accountNo: ACCOUNT_NO }),
     ];
     for (const model of documents) {
       expect(JSON.stringify(model)).not.toMatch(/member\s*id/i);

@@ -1,7 +1,7 @@
 'use client';
 
-import { useMemo, useState } from 'react';
-import { useLocale } from 'next-intl';
+import { useMemo, useRef, useState } from 'react';
+import { useLocale, useTranslations } from 'next-intl';
 import { useRouter, useParams } from 'next/navigation';
 import {
   ArrowLeft,
@@ -26,6 +26,7 @@ import {
   FileImage,
   Eye,
   Download,
+  FileDown,
   ShieldAlert,
   KeyRound,
 } from 'lucide-react';
@@ -64,11 +65,13 @@ import {
   buildReceipt,
   buildLoanAgreement,
   buildStatement,
+  buildMemberRegistration,
   downloadDocumentPDF,
   fetchOrgSettings,
   type ReceiptData,
   type LoanDocumentData,
   type StatementData,
+  type MemberRegistrationData,
 } from '@/lib/documents';
 
 interface MemberDetails {
@@ -145,6 +148,10 @@ export default function MemberDetailScreen() {
 
   /** Erasure is admin-only (FR-23); presentation only — the route refuses a worker. */
   const isAdmin = useIsAdmin();
+  const tRegPdf = useTranslations('dashboard.registrationPdf');
+  const [downloadingRegPdf, setDownloadingRegPdf] = useState(false);
+  const [regPdfError, setRegPdfError] = useState<string | null>(null);
+  const downloadingRegPdfRef = useRef(false);
   // Staff-assisted password reset (ADR-036).
   const [resetOpen, setResetOpen] = useState(false);
   const [resetConfirm, setResetConfirm] = useState('');
@@ -265,6 +272,39 @@ export default function MemberDetailScreen() {
     
     const html = buildStatement(statementData, orgSettings);
     await downloadDocumentPDF(html);
+  };
+
+  const handleDownloadRegistrationPdf = async () => {
+    if (!member || downloadingRegPdfRef.current) return;
+    downloadingRegPdfRef.current = true;
+    setDownloadingRegPdf(true);
+    setRegPdfError(null);
+    try {
+      const token = typeof window !== 'undefined' ? localStorage.getItem('hn_access_token') : null;
+      const [response, orgSettings] = await Promise.all([
+        fetch(`/api/v1/admin/members/${encodeURIComponent(memberUserId)}/registration`, {
+          method: 'GET',
+          cache: 'no-store',
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        }),
+        fetchOrgSettings(),
+      ]);
+      const payload = (await response.json().catch(() => null)) as {
+        ok?: boolean;
+        error?: string;
+        data?: MemberRegistrationData;
+      } | null;
+      if (!response.ok || !payload?.ok || !payload.data) {
+        throw new Error(payload?.error || tRegPdf('downloadFailed'));
+      }
+      const model = buildMemberRegistration(payload.data, orgSettings);
+      await downloadDocumentPDF(model);
+    } catch (err) {
+      setRegPdfError(err instanceof Error && err.message ? err.message : tRegPdf('downloadFailed'));
+    } finally {
+      downloadingRegPdfRef.current = false;
+      setDownloadingRegPdf(false);
+    }
   };
 
   const getStatusBadge = (status: string) => {
@@ -482,6 +522,13 @@ export default function MemberDetailScreen() {
           <Button variant="ghost" size="sm" onClick={() => setActionSuccess(null)} className="ml-auto">×</Button>
         </div>
       )}
+      {regPdfError && (
+        <div role="alert" className="rounded-sm bg-red-50 border border-red-200 p-4 flex items-center gap-3">
+          <AlertCircle className="h-5 w-5 text-red-600 shrink-0" />
+          <p className="text-red-800 text-sm">{regPdfError}</p>
+          <Button variant="ghost" size="sm" onClick={() => setRegPdfError(null)} className="ml-auto">×</Button>
+        </div>
+      )}
 
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -539,6 +586,20 @@ export default function MemberDetailScreen() {
       {/* FR-23, admins only — the one action here that cannot be corrected. */}
       {isAdmin && (
         <div className="flex flex-wrap justify-end gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void handleDownloadRegistrationPdf()}
+            disabled={downloadingRegPdf}
+            className="gap-2"
+          >
+            {downloadingRegPdf ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <FileDown className="h-4 w-4" />
+            )}
+            {downloadingRegPdf ? tRegPdf('downloading') : tRegPdf('download')}
+          </Button>
           <Button
             variant="outline"
             size="sm"

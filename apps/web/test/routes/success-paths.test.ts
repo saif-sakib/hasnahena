@@ -17,6 +17,7 @@ import {
 } from '../route-harness';
 
 import * as dispute from '@/app/api/v1/member/transactions/[id]/dispute/route';
+import * as adminMemberRegistration from '@/app/api/v1/admin/members/[id]/registration/route';
 
 const skip = !hasTestDatabase();
 
@@ -142,6 +143,134 @@ describe.skipIf(skip)('POST /api/v1/member/transactions/[id]/dispute — success
 
     const row = await testPrisma().transaction.findUnique({ where: { id: TXN_ID } });
     expect(row?.status).toBe('PROCESSED');
+  });
+});
+
+describe.skipIf(skip)('GET /api/v1/admin/members/[id]/registration — success', () => {
+  const MEMBER_ID = 'success-path-reg-member';
+  const BRANCH_ID = 'SPR';
+
+  beforeAll(async () => {
+    process.env.JWT_SECRET = TEST_JWT_SECRET;
+    await seedRoleUsers();
+
+    const db = testPrisma();
+    await db.user.deleteMany({ where: { id: MEMBER_ID } });
+    await db.branch.deleteMany({ where: { id: BRANCH_ID } });
+
+    await db.branch.create({
+      data: { id: BRANCH_ID, name: 'Test Branch', isActive: true },
+    });
+
+    await db.user.create({
+      data: {
+        id: MEMBER_ID,
+        phone: '01955500099',
+        email: 'success-reg@routes.test',
+        passwordHash: 'x-not-a-valid-bcrypt-hash',
+        role: 'MEMBER',
+        status: 'ACTIVE',
+        accountNo: 'ACC-KH-99991',
+        formNumber: 'APP-2026-999991',
+        nameEn: 'Success Path Member',
+        fatherName: 'Father Name',
+        motherName: 'Mother Name',
+        gender: 'FEMALE',
+        bloodGroup: 'A+',
+        profession: 'Teacher',
+        maritalStatus: 'MARRIED',
+        childrenCount: 1,
+        nidNumber: '1234567899',
+        dateOfBirth: new Date('1991-06-15T00:00:00.000Z'),
+        approvedAt: new Date('2026-02-01T00:00:00.000Z'),
+        approvedBy: 'nextroute-admin',
+        assignedBranchId: BRANCH_ID,
+        addresses: {
+          create: [
+            {
+              type: 'PERMANENT',
+              houseNo: '10',
+              roadNo: '2',
+              village: 'Bhekutia',
+              union: 'Sadar',
+              policeStation: 'Kotwali',
+              district: 'Jashore',
+            },
+            {
+              type: 'PRESENT',
+              houseNo: '22',
+              village: 'Chanchra',
+              union: 'Sadar',
+              policeStation: 'Kotwali',
+              district: 'Jashore',
+            },
+          ],
+        },
+        nominee: {
+          create: {
+            name: 'Nominee Person',
+            relationship: 'Spouse',
+            nidNumber: '9876543219',
+            phone: '01855500099',
+          },
+        },
+        documents: {
+          create: [
+            {
+              type: 'member_photo',
+              url: 'https://res.cloudinary.com/demo/image/upload/member-photo.jpg',
+              fileName: 'photo.jpg',
+              mimeType: 'image/jpeg',
+              size: 1234,
+            },
+          ],
+        },
+      },
+    });
+  });
+
+  afterAll(async () => {
+    const db = testPrisma();
+    await db.user.deleteMany({ where: { id: MEMBER_ID } });
+    await db.branch.deleteMany({ where: { id: BRANCH_ID } });
+    await disconnectTestPrisma();
+  });
+
+  const fetchRegistration = async (id: string) =>
+    readBody(
+      await adminMemberRegistration.GET(
+        routeRequest(`/api/v1/admin/members/${id}/registration`, {
+          token: tokenFor('ADMIN'),
+          method: 'GET',
+        }),
+        context(id),
+      ),
+    );
+
+  it('answers 200 with full personal, address, nominee, branch, and document details', async () => {
+    const res = await fetchRegistration(MEMBER_ID);
+    expect(res.status, `body: ${res.text}`).toBe(200);
+    const body = res.json as { ok: boolean; data: Record<string, unknown> };
+    expect(body.ok).toBe(true);
+    expect(body.data.accountNo).toBe('ACC-KH-99991');
+    expect(body.data.formNumber).toBe('APP-2026-999991');
+    expect(body.data.nameEn).toBe('Success Path Member');
+    expect(body.data.branchName).toBe('Test Branch');
+    expect(body.data.branchCode).toBe(BRANCH_ID);
+    expect((body.data.permanentAddress as Record<string, unknown>)?.village).toBe('Bhekutia');
+    expect((body.data.presentAddress as Record<string, unknown>)?.village).toBe('Chanchra');
+    expect((body.data.nominee as Record<string, unknown>)?.name).toBe('Nominee Person');
+    expect((body.data.documents as Array<Record<string, unknown>>)?.[0]?.type).toBe('member_photo');
+  });
+
+  it('answers 404 for an unknown member id', async () => {
+    const res = await fetchRegistration('no-such-member-id');
+    expect(res.status, `body: ${res.text}`).toBe(404);
+  });
+
+  it('answers 404 when given a non-member staff account id', async () => {
+    const res = await fetchRegistration('nextroute-worker');
+    expect(res.status, `body: ${res.text}`).toBe(404);
   });
 });
 
