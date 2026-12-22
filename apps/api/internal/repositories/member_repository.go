@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -95,29 +96,6 @@ func (r *UserRepository) GetMemberDashboardData(ctx context.Context, userID stri
 		WHERE a."userId" = $1
 	`
 
-	data := &MemberDashboardData{
-		PendingConfirmations: make([]PendingConfirmation, 0),
-		GuarantorRequests:    make([]GuarantorRequest, 0),
-		RecentTransactions:   make([]RecentTransaction, 0),
-	}
-
-	var stats DashboardStats
-	if err := r.db.QueryRow(ctx, statsQuery, userID).Scan(
-		&stats.CurrentBalance,
-		&stats.TotalDeposited,
-		&stats.LoanBalance,
-	); err != nil {
-		// Never answer zeros on error — a silently wrong balance. Only
-		// ErrNoRows (approved, no account row yet) means zero.
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("member dashboard stats for %s: %w", userID, err)
-		}
-	}
-	// Derived, never stored (ADR-023) — same call as GetLoanEligibility.
-	_, maxLoanMultiplier, _ := r.getLoanPolicy(ctx)
-	stats.LoanEligibility = money.MaxLoanAmount(stats.CurrentBalance, maxLoanMultiplier)
-	data.Stats = stats
-
 	// Awaiting the member's confirmation means PROCESSED (rule 4).
 	const pendingQuery = `
 		SELECT
@@ -132,19 +110,6 @@ func (r *UserRepository) GetMemberDashboardData(ctx context.Context, userID stri
 		ORDER BY t."createdAt" DESC
 		LIMIT 5
 	`
-	pendingRows, err := r.db.Query(ctx, pendingQuery, userID)
-	if err == nil {
-		defer pendingRows.Close()
-		for pendingRows.Next() {
-			var item PendingConfirmation
-			var createdAt time.Time
-			if scanErr := pendingRows.Scan(&item.ID, &item.Type, &item.Amount, &createdAt); scanErr != nil {
-				continue
-			}
-			item.Date = createdAt.Format(time.RFC3339)
-			data.PendingConfirmations = append(data.PendingConfirmations, item)
-		}
-	}
 
 	const guarantorQuery = `
 		SELECT
@@ -159,19 +124,6 @@ func (r *UserRepository) GetMemberDashboardData(ctx context.Context, userID stri
 		ORDER BY l."createdAt" DESC
 		LIMIT 5
 	`
-	guarantorRows, err := r.db.Query(ctx, guarantorQuery, userID)
-	if err == nil {
-		defer guarantorRows.Close()
-		for guarantorRows.Next() {
-			var item GuarantorRequest
-			var createdAt time.Time
-			if scanErr := guarantorRows.Scan(&item.ID, &item.BorrowerName, &item.LoanAmount, &createdAt); scanErr != nil {
-				continue
-			}
-			item.RequestDate = createdAt.Format(time.RFC3339)
-			data.GuarantorRequests = append(data.GuarantorRequests, item)
-		}
-	}
 
 	const activeLoanQuery = `
 		SELECT
@@ -187,27 +139,6 @@ func (r *UserRepository) GetMemberDashboardData(ctx context.Context, userID stri
 		ORDER BY l."updatedAt" DESC
 		LIMIT 1
 	`
-	var activeLoan ActiveLoan
-	var installmentStart *time.Time
-	if err := r.db.QueryRow(ctx, activeLoanQuery, userID).Scan(
-		&activeLoan.ID,
-		&activeLoan.RemainingAmount,
-		&activeLoan.NextInstallment,
-		&installmentStart,
-		&activeLoan.PaidInstallments,
-		&activeLoan.TotalInstallments,
-	); err == nil {
-		if installmentStart != nil {
-			if due, ok := money.NextDueDate(*installmentStart, activeLoan.TotalInstallments, activeLoan.PaidInstallments); ok {
-				activeLoan.NextDueDate = due.Format(time.RFC3339)
-			}
-			activeLoan.MissedInstallments = money.MissedInstallments(
-				*installmentStart, time.Now(), activeLoan.TotalInstallments, activeLoan.PaidInstallments,
-			)
-			activeLoan.IsOverdue = activeLoan.MissedInstallments > 0
-		}
-		data.ActiveLoan = &activeLoan
-	}
 
 	const recentTxQuery = `
 		SELECT
@@ -220,8 +151,103 @@ func (r *UserRepository) GetMemberDashboardData(ctx context.Context, userID stri
 		ORDER BY t."createdAt" DESC
 		LIMIT 6
 	`
-	recentRows, err := r.db.Query(ctx, recentTxQuery, userID)
-	if err == nil {
+
+	var stats DashboardStats
+	var statsErr error
+	var maxLoanMultiplier int64
+	pendingConfirmations := make([]PendingConfirmation, 0)
+	guarantorRequests := make([]GuarantorRequest, 0)
+	var activeLoanResult *ActiveLoan
+	recentTransactions := make([]RecentTransaction, 0)
+
+	var wg sync.WaitGroup
+	wg.Add(6)
+
+	go func() {
+		defer wg.Done()
+		if err := r.db.QueryRow(ctx, statsQuery, userID).Scan(
+			&stats.CurrentBalance,
+			&stats.TotalDeposited,
+			&stats.LoanBalance,
+		); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			// Never answer zeros on error — a silently wrong balance. Only
+			// ErrNoRows (approved, no account row yet) means zero.
+			statsErr = fmt.Errorf("member dashboard stats for %s: %w", userID, err)
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		_, maxLoanMultiplier, _ = r.getLoanPolicy(ctx)
+	}()
+
+	go func() {
+		defer wg.Done()
+		pendingRows, err := r.db.Query(ctx, pendingQuery, userID)
+		if err != nil {
+			return
+		}
+		defer pendingRows.Close()
+		for pendingRows.Next() {
+			var item PendingConfirmation
+			var createdAt time.Time
+			if scanErr := pendingRows.Scan(&item.ID, &item.Type, &item.Amount, &createdAt); scanErr != nil {
+				continue
+			}
+			item.Date = createdAt.Format(time.RFC3339)
+			pendingConfirmations = append(pendingConfirmations, item)
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		guarantorRows, err := r.db.Query(ctx, guarantorQuery, userID)
+		if err != nil {
+			return
+		}
+		defer guarantorRows.Close()
+		for guarantorRows.Next() {
+			var item GuarantorRequest
+			var createdAt time.Time
+			if scanErr := guarantorRows.Scan(&item.ID, &item.BorrowerName, &item.LoanAmount, &createdAt); scanErr != nil {
+				continue
+			}
+			item.RequestDate = createdAt.Format(time.RFC3339)
+			guarantorRequests = append(guarantorRequests, item)
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		var activeLoan ActiveLoan
+		var installmentStart *time.Time
+		if err := r.db.QueryRow(ctx, activeLoanQuery, userID).Scan(
+			&activeLoan.ID,
+			&activeLoan.RemainingAmount,
+			&activeLoan.NextInstallment,
+			&installmentStart,
+			&activeLoan.PaidInstallments,
+			&activeLoan.TotalInstallments,
+		); err == nil {
+			if installmentStart != nil {
+				if due, ok := money.NextDueDate(*installmentStart, activeLoan.TotalInstallments, activeLoan.PaidInstallments); ok {
+					activeLoan.NextDueDate = due.Format(time.RFC3339)
+				}
+				activeLoan.MissedInstallments = money.MissedInstallments(
+					*installmentStart, time.Now(), activeLoan.TotalInstallments, activeLoan.PaidInstallments,
+				)
+				activeLoan.IsOverdue = activeLoan.MissedInstallments > 0
+			}
+			activeLoanResult = &activeLoan
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		recentRows, err := r.db.Query(ctx, recentTxQuery, userID)
+		if err != nil {
+			return
+		}
 		defer recentRows.Close()
 		for recentRows.Next() {
 			var tx RecentTransaction
@@ -230,11 +256,26 @@ func (r *UserRepository) GetMemberDashboardData(ctx context.Context, userID stri
 				continue
 			}
 			tx.Date = createdAt.Format(time.RFC3339)
-			data.RecentTransactions = append(data.RecentTransactions, tx)
+			recentTransactions = append(recentTransactions, tx)
 		}
+	}()
+
+	wg.Wait()
+
+	if statsErr != nil {
+		return nil, statsErr
 	}
 
-	return data, nil
+	// Derived, never stored (ADR-023) — same call as GetLoanEligibility.
+	stats.LoanEligibility = money.MaxLoanAmount(stats.CurrentBalance, maxLoanMultiplier)
+
+	return &MemberDashboardData{
+		Stats:                stats,
+		PendingConfirmations: pendingConfirmations,
+		GuarantorRequests:    guarantorRequests,
+		ActiveLoan:           activeLoanResult,
+		RecentTransactions:   recentTransactions,
+	}, nil
 }
 
 func (r *UserRepository) GetNotifications(ctx context.Context, userID, role string) ([]Notification, error) {

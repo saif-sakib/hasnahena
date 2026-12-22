@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import {
   AlertTriangle,
@@ -22,7 +22,6 @@ import {
 } from '@/components/ui/dialog';
 import { useApi } from '@/lib/use-api';
 import { formatCurrency } from '@/lib/utils';
-import { buildLoanAgreement, downloadDocumentPDF, fetchOrgSettings } from '@/lib/documents';
 import { useDashboardRole } from '@/components/dashboard/role';
 import { MoneyActionDialog } from '@/components/dashboard/money-actions';
 
@@ -185,8 +184,16 @@ export default function LoansScreen() {
     }).length;
   }, [loans]);
 
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const downloadingRef = useRef<string | null>(null);
+
   const handleDownloadLoan = async (l: Loan) => {
+    if (downloadingRef.current === l.id) return;
+    downloadingRef.current = l.id;
+    setDownloadingId(l.id);
     try {
+      const { buildLoanAgreement, downloadDocumentPDF, fetchOrgSettings } =
+        await import('@/lib/documents');
       const orgSettings = await fetchOrgSettings();
       await downloadDocumentPDF(
         buildLoanAgreement(
@@ -206,6 +213,9 @@ export default function LoansScreen() {
       );
     } catch (error) {
       console.error('Failed to download loan:', error);
+    } finally {
+      downloadingRef.current = null;
+      setDownloadingId((current) => (current === l.id ? null : current));
     }
   };
 
@@ -419,10 +429,16 @@ export default function LoansScreen() {
                       ) : null}
                       <button
                         onClick={() => void handleDownloadLoan(l)}
-                        className="text-blue-600 hover:text-blue-800"
+                        disabled={downloadingId === l.id}
+                        className="text-blue-600 hover:text-blue-800 disabled:opacity-50"
                         title={locale === 'bn' ? 'ঋণ ডাউনলোড' : 'Download Loan'}
+                        aria-label={locale === 'bn' ? 'ঋণ ডাউনলোড' : 'Download Loan'}
                       >
-                        <Download className="h-4 w-4" />
+                        {downloadingId === l.id ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Download className="h-4 w-4" />
+                        )}
                       </button>
                       <button
                         onClick={() => {

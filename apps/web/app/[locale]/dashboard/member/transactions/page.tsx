@@ -12,13 +12,13 @@ import {
   X,
   ChevronLeft,
   ChevronRight,
+  Loader2,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useApiAll, useRedirectOnUnauthorized } from '@/lib/use-api';
 import { formatCurrency, parseWholeTaka } from '@/lib/utils';
 import { getValidatedClientToken } from '@/lib/client-auth';
-import { buildStatement, buildReceipt, downloadDocumentPDF, fetchOrgSettings } from '@/lib/documents';
 import { localePath } from '@/lib/locale-path';
 
 type KnownTransactionType =
@@ -97,66 +97,94 @@ export default function TransactionsPage() {
   // Raising a dispute fails for its own reasons; kept apart from the read.
   const [disputeError, setDisputeError] = useState<string | null>(null);
   const submittingDispute = useRef(false);
+  const [downloadingPdfKey, setDownloadingPdfKey] = useState<string | null>(null);
+  const downloadingPdfRef = useRef<string | null>(null);
   const actionError = disputeError ?? loadError;
 
   // Download full statement
   const handleDownloadStatement = async () => {
     if (!memberProfile || transactions.length === 0) return;
-    const orgSettings = await fetchOrgSettings();
-    
-    const confirmedTxs = transactions.filter(tx => tx.status === 'CONFIRMED');
-    const now = new Date();
-    const oneYearAgo = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate());
-    
-    const totalDeposits = confirmedTxs
-      .filter(tx => tx.type === 'DEPOSIT' || tx.type === 'LOAN_DISBURSEMENT')
-      .reduce((sum, tx) => sum + tx.amount, 0);
-    const totalWithdrawals = confirmedTxs
-      .filter(tx => tx.type === 'WITHDRAWAL' || tx.type === 'LOAN_REPAYMENT')
-      .reduce((sum, tx) => sum + tx.amount, 0);
-    
-    const statementDoc = buildStatement({
-      memberName: getMemberDisplayName(memberProfile),
-      accountNo: getAccountNoForDisplay(memberProfile),
-      memberPhone: getMemberDisplayPhone(memberProfile),
-      periodStart: oneYearAgo.toISOString(),
-      periodEnd: now.toISOString(),
-      openingBalance: 0,
-      closingBalance: (memberProfile.accountSummary?.currentBalance || 0),
-      totalDeposits: totalDeposits,
-      totalWithdrawals: totalWithdrawals,
-      transactions: confirmedTxs.map(tx => ({
-        date: tx.date,
-        type: tx.type,
-        amount: tx.amount,
-        balance: (tx.balanceAfter || 0),
-        description: tx.description,
-        receiptNumber: tx.id,
-      })),
-    }, orgSettings);
-    
-    await downloadDocumentPDF(statementDoc);
+    const key = 'statement';
+    if (downloadingPdfRef.current === key) return;
+    downloadingPdfRef.current = key;
+    setDownloadingPdfKey(key);
+    try {
+      const { buildStatement, downloadDocumentPDF, fetchOrgSettings } =
+        await import('@/lib/documents');
+      const orgSettings = await fetchOrgSettings();
+      
+      const confirmedTxs = transactions.filter(tx => tx.status === 'CONFIRMED');
+      const now = new Date();
+      const oneYearAgo = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate());
+      
+      const totalDeposits = confirmedTxs
+        .filter(tx => tx.type === 'DEPOSIT' || tx.type === 'LOAN_DISBURSEMENT')
+        .reduce((sum, tx) => sum + tx.amount, 0);
+      const totalWithdrawals = confirmedTxs
+        .filter(tx => tx.type === 'WITHDRAWAL' || tx.type === 'LOAN_REPAYMENT')
+        .reduce((sum, tx) => sum + tx.amount, 0);
+      
+      const statementDoc = buildStatement({
+        memberName: getMemberDisplayName(memberProfile),
+        accountNo: getAccountNoForDisplay(memberProfile),
+        memberPhone: getMemberDisplayPhone(memberProfile),
+        periodStart: oneYearAgo.toISOString(),
+        periodEnd: now.toISOString(),
+        openingBalance: 0,
+        closingBalance: (memberProfile.accountSummary?.currentBalance || 0),
+        totalDeposits: totalDeposits,
+        totalWithdrawals: totalWithdrawals,
+        transactions: confirmedTxs.map(tx => ({
+          date: tx.date,
+          type: tx.type,
+          amount: tx.amount,
+          balance: (tx.balanceAfter || 0),
+          description: tx.description,
+          receiptNumber: tx.id,
+        })),
+      }, orgSettings);
+      
+      await downloadDocumentPDF(statementDoc);
+    } catch (error) {
+      console.error('Failed to download statement:', error);
+    } finally {
+      downloadingPdfRef.current = null;
+      setDownloadingPdfKey((current) => (current === key ? null : current));
+    }
   };
 
   // Print individual receipt
   const handlePrintReceipt = async (tx: Transaction) => {
     if (!memberProfile) return;
-    const orgSettings = await fetchOrgSettings();
-    
-    const receiptDoc = buildReceipt({
-      receiptNumber: tx.id,
-      type: tx.type,
-      amount: tx.amount,
-      date: tx.date,
-      memberName: getMemberDisplayName(memberProfile),
-      accountNo: getAccountNoForDisplay(memberProfile),
-      memberPhone: getMemberDisplayPhone(memberProfile),
-      balanceAfter: (tx.balanceAfter || 0),
-      processedBy: tx.processedBy,
-      notes: tx.description,
-    }, orgSettings);
-    
-    await downloadDocumentPDF(receiptDoc);
+    const key = `receipt:${tx.id}`;
+    if (downloadingPdfRef.current === key) return;
+    downloadingPdfRef.current = key;
+    setDownloadingPdfKey(key);
+    try {
+      const { buildReceipt, downloadDocumentPDF, fetchOrgSettings } =
+        await import('@/lib/documents');
+      const orgSettings = await fetchOrgSettings();
+      
+      const receiptDoc = buildReceipt({
+        receiptNumber: tx.id,
+        type: tx.type,
+        amount: tx.amount,
+        date: tx.date,
+        memberName: getMemberDisplayName(memberProfile),
+        accountNo: getAccountNoForDisplay(memberProfile),
+        memberPhone: getMemberDisplayPhone(memberProfile),
+        balanceAfter: (tx.balanceAfter || 0),
+        processedBy: tx.processedBy,
+        notes: tx.description,
+      }, orgSettings);
+      
+      await downloadDocumentPDF(receiptDoc);
+    } catch (error) {
+      console.error('Failed to download receipt:', error);
+    } finally {
+      downloadingPdfRef.current = null;
+      setDownloadingPdfKey((current) => (current === key ? null : current));
+    }
   };
 
   const formatDateLocal = (dateStr: string) => {
@@ -345,9 +373,13 @@ export default function TransactionsPage() {
           variant="outline"
           className="h-8 gap-1.5 text-xs"
           onClick={() => void handleDownloadStatement()}
-          disabled={transactions.length === 0}
+          disabled={transactions.length === 0 || downloadingPdfKey === 'statement'}
         >
-          <Download className="h-3.5 w-3.5" />
+          {downloadingPdfKey === 'statement' ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Download className="h-3.5 w-3.5" />
+          )}
           {locale === 'bn' ? 'ডাউনলোড' : 'Download'}
         </Button>
       </div>
@@ -474,11 +506,16 @@ export default function TransactionsPage() {
                         <div className="flex items-center justify-end gap-1">
                           <button
                             onClick={() => void handlePrintReceipt(tx)}
-                            className="p-2 text-gray-400 hover:text-gray-600"
+                            disabled={downloadingPdfKey === `receipt:${tx.id}`}
+                            className="p-2 text-gray-400 hover:text-gray-600 disabled:opacity-50"
                             title={locale === 'bn' ? 'রসিদ পিডিএফ ডাউনলোড' : 'Download PDF receipt'}
                             aria-label={locale === 'bn' ? 'রসিদ পিডিএফ ডাউনলোড' : 'Download PDF receipt'}
                           >
-                            <Download className="h-4 w-4" />
+                            {downloadingPdfKey === `receipt:${tx.id}` ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <Download className="h-4 w-4" />
+                            )}
                           </button>
                           {/* Only a CONFIRMED posting can be disputed (ADR-026). */}
                           <button

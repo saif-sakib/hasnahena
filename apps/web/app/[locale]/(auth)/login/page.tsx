@@ -64,7 +64,7 @@ export default function LoginPage() {
 
   useEffect(() => {
     // Anonymous; same helper as everywhere for one endpoint shape.
-    fetchSettings()
+    fetchSettings({ publicOnly: true })
       .then(data => {
         // A prose pair — through localizedSetting.
         const greeting = localizedSetting(data, 'auth.welcomeBack', locale);

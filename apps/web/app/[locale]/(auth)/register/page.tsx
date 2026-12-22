@@ -347,7 +347,7 @@ export default function RegisterPage() {
 
   useEffect(() => {
     let cancelled = false;
-    void fetchSettings()
+    void fetchSettings({ publicOnly: true })
       .then((settings) => {
         if (!cancelled && settings) {
           setMinimumAge(minimumAgeYears(settings));

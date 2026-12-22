@@ -468,47 +468,43 @@ func (h *DashboardHandler) SendWorkerWelcomeEmail(w http.ResponseWriter, r *http
 	})
 }
 
+type authContextKey struct{}
+
+func withAuthContext(ctx context.Context, auth *authContext) context.Context {
+	return context.WithValue(ctx, authContextKey{}, auth)
+}
+
+func authContextFrom(ctx context.Context) (*authContext, bool) {
+	auth, ok := ctx.Value(authContextKey{}).(*authContext)
+	return auth, ok && auth != nil
+}
+
 // authFromRequest resolves the caller from the Authorization header only —
 // never the query string, which leaks into logs (SEC-05). SSE uses a ticket.
 func (h *DashboardHandler) authFromRequest(r *http.Request) (*authContext, error) {
+	if cached, ok := authContextFrom(r.Context()); ok {
+		return cached, nil
+	}
+
 	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 	if authHeader == "" || !strings.HasPrefix(strings.ToLower(authHeader), "bearer ") {
 		return nil, errors.New("missing bearer token")
 	}
 
 	tokenString := strings.TrimSpace(authHeader[7:])
-	// ValidateToken (not Parse): revoked tokens must stop here (SEC-01).
-	claims, err := h.authService.ValidateToken(r.Context(), tokenString)
+	userID, role, err := h.authService.AuthenticateActiveRequest(r.Context(), tokenString)
 	if err != nil {
 		return nil, err
 	}
 
-	subValue, ok := claims["sub"]
-	if !ok {
-		return nil, errors.New("missing sub claim")
-	}
+	// Tells the access log who the caller is (RUN-04).
+	appmw.SetRequestUserID(r.Context(), userID)
 
-	userID, ok := subValue.(string)
-	if !ok || strings.TrimSpace(userID) == "" {
-		return nil, errors.New("invalid sub claim")
-	}
-
-	roleValue, ok := claims["role"]
-	if !ok {
-		return nil, errors.New("missing role claim")
-	}
-	role, ok := roleValue.(string)
-	if !ok || strings.TrimSpace(role) == "" {
-		return nil, errors.New("invalid role claim")
-	}
-	role = strings.ToUpper(strings.TrimSpace(role))
-
-	auth, err := h.verifyActiveRole(r.Context(), userID, role)
-	if err != nil {
-		return nil, err
-	}
-	auth.token = tokenString
-	return auth, nil
+	return &authContext{
+		UserID: userID,
+		Role:   role,
+		token:  tokenString,
+	}, nil
 }
 
 // verifyActiveRole confirms the account is still ACTIVE and, when the caller
@@ -572,10 +568,11 @@ func (h *DashboardHandler) requireRoles(w http.ResponseWriter, r *http.Request, 
 func (h *DashboardHandler) RequireRoles(roles ...string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if _, ok := h.requireRoles(w, r, roles...); !ok {
+			auth, ok := h.requireRoles(w, r, roles...)
+			if !ok {
 				return
 			}
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, r.WithContext(withAuthContext(r.Context(), auth)))
 		})
 	}
 }

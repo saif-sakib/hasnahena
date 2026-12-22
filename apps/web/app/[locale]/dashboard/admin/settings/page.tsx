@@ -12,7 +12,7 @@ import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { toast } from '@/hooks/use-toast';
-import { clearOrgSettingsCache } from '@/lib/documents';
+import { clearOrgSettingsCache } from '@/lib/documents/org-settings';
 import { useDraft } from '@/lib/use-api';
 // Aliased: `fetchSettings` is already taken in this file by the SWR mutator below.
 import { fetchSettings as readSettings } from '@/lib/settings-client';

@@ -26,7 +26,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Logo } from "@/components/ui/logo";
 import { toast } from "@/hooks/use-toast";
-import { apiGet, apiPatch, apiPost } from "@/lib/api";
+import { ApiRequestError, apiGet, apiPatch, apiPost } from "@/lib/api";
 import { usePageVisible } from "@/hooks/use-page-visible";
 import { useServerEvents } from "@/hooks/use-server-events";
 import { getInitials, getAvatarColor } from "@/lib/image-utils";
@@ -143,6 +143,10 @@ function clearCachedUserInfo() {
   }
 }
 
+function isUnauthorizedApiError(error: unknown): boolean {
+  return error instanceof ApiRequestError && error.status === 401;
+}
+
 function clearAuthState() {
   if (typeof window === "undefined") return;
   clearClientAuthState({ dispatchEvent: false });
@@ -254,7 +258,6 @@ export function DashboardLayout({ children, role }: DashboardLayoutProps) {
       <Link
         key={item.name}
         href={href}
-        prefetch={true}
         aria-current={isActive ? "page" : undefined}
         // The brand's emerald for "you are here", with a rule on the leading
         // edge so the state is not carried by colour alone.
@@ -375,8 +378,10 @@ export function DashboardLayout({ children, role }: DashboardLayoutProps) {
         return newUserInfo;
       } catch (error) {
         console.error("Failed to load user info:", error);
-        clearAuthState();
-        router.replace(localePath(locale, "/login"));
+        if (isUnauthorizedApiError(error)) {
+          clearAuthState();
+          router.replace(localePath(locale, "/login"));
+        }
         return null;
       }
     },
@@ -385,8 +390,7 @@ export function DashboardLayout({ children, role }: DashboardLayoutProps) {
 
   const handleUnauthorizedError = useCallback(
     (error: unknown) => {
-      const message = error instanceof Error ? error.message : "";
-      if (message.toLowerCase().includes("unauthorized")) {
+      if (isUnauthorizedApiError(error)) {
         clearAuthState();
         router.replace(localePath(locale, "/login"));
         return true;
@@ -409,6 +413,7 @@ export function DashboardLayout({ children, role }: DashboardLayoutProps) {
 
   useEffect(() => {
     const loadNotifications = async () => {
+      if (!getValidatedClientToken()) return;
       try {
         const data = await apiGet<NotificationItem[]>(
           "/v1/dashboard/notifications",
@@ -445,6 +450,7 @@ export function DashboardLayout({ children, role }: DashboardLayoutProps) {
   useEffect(() => {
     const loadSupportSignals = async () => {
       if (showSupportPopup) return;
+      if (!getValidatedClientToken()) return;
       try {
         const threads = await apiGet<SupportThreadItem[]>(
           "/v1/dashboard/support/threads",

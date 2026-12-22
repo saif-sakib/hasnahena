@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useTranslations, useLocale } from 'next-intl';
 import useSWR from 'swr';
 import {
@@ -9,6 +9,7 @@ import {
   Download,
   PlusCircle,
   CalendarClock,
+  Loader2,
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -19,7 +20,6 @@ import { apiPost } from '@/lib/api';
 import { fetchSettings } from '@/lib/settings-client';
 import { useApiAll, useRedirectOnUnauthorized } from '@/lib/use-api';
 import { formatCurrency, parseWholeTaka } from '@/lib/utils';
-import { buildStatement, downloadDocumentPDF, buildReceipt, fetchOrgSettings } from '@/lib/documents';
 
 type DepositStatus = 'PENDING' | 'PROCESSED' | 'CONFIRMED' | 'DISPUTED' | 'REJECTED';
 
@@ -152,49 +152,78 @@ export default function DepositsPage() {
     );
   };
 
+  const [downloadingPdfKey, setDownloadingPdfKey] = useState<string | null>(null);
+  const downloadingPdfRef = useRef<string | null>(null);
+
   const handleDownloadStatement = async () => {
     if (!memberProfile || deposits.length === 0) return;
-    const orgSettings = await fetchOrgSettings();
-    const now = new Date();
-    const oneYearAgo = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate());
-    const statementDoc = buildStatement({
-      memberName: getMemberDisplayName(memberProfile),
-      accountNo: getAccountNoForDisplay(memberProfile),
-      memberPhone: getMemberDisplayPhone(memberProfile),
-      periodStart: oneYearAgo.toISOString(),
-      periodEnd: now.toISOString(),
-      openingBalance: 0,
-      closingBalance: currentBalance,
-      totalDeposits: totalDeposited,
-      totalWithdrawals: 0,
-      transactions: deposits.map(d => ({
-        date: d.date,
-        type: 'DEPOSIT',
-        amount: d.amount,
-        balance: (d.balanceAfter || 0),
-        description: d.notes || 'Deposit',
-        receiptNumber: d.id,
-      })),
-    }, orgSettings);
-    await downloadDocumentPDF(statementDoc);
+    const key = 'statement';
+    if (downloadingPdfRef.current === key) return;
+    downloadingPdfRef.current = key;
+    setDownloadingPdfKey(key);
+    try {
+      const { buildStatement, downloadDocumentPDF, fetchOrgSettings } =
+        await import('@/lib/documents');
+      const orgSettings = await fetchOrgSettings();
+      const now = new Date();
+      const oneYearAgo = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate());
+      const statementDoc = buildStatement({
+        memberName: getMemberDisplayName(memberProfile),
+        accountNo: getAccountNoForDisplay(memberProfile),
+        memberPhone: getMemberDisplayPhone(memberProfile),
+        periodStart: oneYearAgo.toISOString(),
+        periodEnd: now.toISOString(),
+        openingBalance: 0,
+        closingBalance: currentBalance,
+        totalDeposits: totalDeposited,
+        totalWithdrawals: 0,
+        transactions: deposits.map(d => ({
+          date: d.date,
+          type: 'DEPOSIT',
+          amount: d.amount,
+          balance: (d.balanceAfter || 0),
+          description: d.notes || 'Deposit',
+          receiptNumber: d.id,
+        })),
+      }, orgSettings);
+      await downloadDocumentPDF(statementDoc);
+    } catch (error) {
+      console.error('Failed to download statement:', error);
+    } finally {
+      downloadingPdfRef.current = null;
+      setDownloadingPdfKey((current) => (current === key ? null : current));
+    }
   };
 
   const handlePrintReceipt = async (deposit: Deposit) => {
     if (!memberProfile) return;
-    const orgSettings = await fetchOrgSettings();
-    const receiptDoc = buildReceipt({
-      receiptNumber: deposit.id,
-      type: 'DEPOSIT',
-      amount: deposit.amount,
-      date: deposit.date,
-      memberName: getMemberDisplayName(memberProfile),
-      accountNo: getAccountNoForDisplay(memberProfile),
-      memberPhone: getMemberDisplayPhone(memberProfile),
-      balanceAfter: (deposit.balanceAfter || 0),
-      processedBy: deposit.processedBy,
-      notes: deposit.notes,
-    }, orgSettings);
-    await downloadDocumentPDF(receiptDoc);
+    const key = `receipt:${deposit.id}`;
+    if (downloadingPdfRef.current === key) return;
+    downloadingPdfRef.current = key;
+    setDownloadingPdfKey(key);
+    try {
+      const { buildReceipt, downloadDocumentPDF, fetchOrgSettings } =
+        await import('@/lib/documents');
+      const orgSettings = await fetchOrgSettings();
+      const receiptDoc = buildReceipt({
+        receiptNumber: deposit.id,
+        type: 'DEPOSIT',
+        amount: deposit.amount,
+        date: deposit.date,
+        memberName: getMemberDisplayName(memberProfile),
+        accountNo: getAccountNoForDisplay(memberProfile),
+        memberPhone: getMemberDisplayPhone(memberProfile),
+        balanceAfter: (deposit.balanceAfter || 0),
+        processedBy: deposit.processedBy,
+        notes: deposit.notes,
+      }, orgSettings);
+      await downloadDocumentPDF(receiptDoc);
+    } catch (error) {
+      console.error('Failed to download receipt:', error);
+    } finally {
+      downloadingPdfRef.current = null;
+      setDownloadingPdfKey((current) => (current === key ? null : current));
+    }
   };
 
   const handleSubmitDepositRequest = async () => {
@@ -261,8 +290,18 @@ export default function DepositsPage() {
           </p>
         </div>
         {deposits.length > 0 && (
-          <Button size="sm" variant="outline" onClick={handleDownloadStatement} className="h-8 gap-1">
-            <Download className="h-4 w-4" />
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void handleDownloadStatement()}
+            disabled={downloadingPdfKey === 'statement'}
+            className="h-8 gap-1"
+          >
+            {downloadingPdfKey === 'statement' ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Download className="h-4 w-4" />
+            )}
             {locale === 'bn' ? 'বিবরণী' : 'Statement'}
           </Button>
         )}
@@ -450,10 +489,16 @@ export default function DepositsPage() {
                       {canPrint ? (
                         <button
                           onClick={() => void handlePrintReceipt(deposit)}
-                          className="text-gray-400 hover:text-gray-600"
+                          disabled={downloadingPdfKey === `receipt:${deposit.id}`}
+                          className="text-gray-400 hover:text-gray-600 disabled:opacity-50"
                           title={locale === 'bn' ? 'রসিদ পিডিএফ ডাউনলোড' : 'Download PDF receipt'}
+                          aria-label={locale === 'bn' ? 'রসিদ পিডিএফ ডাউনলোড' : 'Download PDF receipt'}
                         >
-                          <Download className="h-4 w-4" />
+                          {downloadingPdfKey === `receipt:${deposit.id}` ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Download className="h-4 w-4" />
+                          )}
                         </button>
                       ) : (
                         <span className="text-xs text-gray-400">-</span>

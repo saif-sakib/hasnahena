@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -320,26 +321,250 @@ func (r *UserRepository) GetMemberDetailForWorker(ctx context.Context, memberID 
 		LEFT JOIN addresses addr ON addr."userId" = u.id AND addr.type = 'PERMANENT' 
 		WHERE u.id = $1 AND u.role::text = 'MEMBER'
 	`
+
+	// Outstanding withdrawal requests (pre-ADR-030). They gate nothing; listed
+	// so a worker settles one instead of paying twice.
+	const pendingWithdrawalQuery = `
+		SELECT
+			t.id::text,
+			t.amount::bigint,
+			t."createdAt",
+			t.status::text
+		FROM transactions t
+		WHERE t."userId" = $1
+		  AND t.type = 'WITHDRAWAL'
+		  AND t.status IN ('PENDING', 'PROCESSED')
+		ORDER BY t."createdAt" ASC
+	`
+
+	// Get recent transactions
+	const txnQuery = `
+		SELECT
+			t.id::text,
+			t.type::text,
+			t.amount::bigint,
+			COALESCE(t."savingsAfter", 0)::bigint,
+			t.status::text,
+			t."createdAt",
+			COALESCE(t.description, '')
+		FROM transactions t
+		WHERE t."userId" = $1
+		ORDER BY t."createdAt" DESC
+		LIMIT 20
+	`
+
+	// Get loans
+	const loanQuery = `
+		SELECT
+			l.id::text,
+			l."principalAmount"::bigint,
+			l."remainingAmount"::bigint,
+			l."totalInstallments"::int,
+			l."paidInstallments"::int,
+			l."installmentAmount"::bigint,
+			l.status::text,
+			l."disbursementDate",
+			COALESCE(l."installmentStartDate", l."disbursementDate")
+		FROM loans l
+		WHERE l."borrowerId" = $1
+		ORDER BY l."createdAt" DESC
+		LIMIT 10
+	`
+
+	const documentQuery = `
+		SELECT
+			-- (userId, type) is the key; the type is the identifier (ADR-044).
+			d.type::text,
+			COALESCE(d.type, ''),
+			COALESCE(d.url, ''),
+			COALESCE(d."fileName", ''),
+			COALESCE(d."mimeType", ''),
+			COALESCE(d.size, 0)::bigint,
+			d."uploadedAt"
+		FROM documents d
+		WHERE d."userId" = $1
+		ORDER BY d."uploadedAt" ASC
+	`
+
 	var id, accountNo, name, email, phone, nid, status, address string
 	var createdAt time.Time
 	var savingsBalance, activeLoan, totalDeposited, totalWithdrawn int64
 	var isGuarantor bool
+	var memberErr error
 
-	err := r.db.QueryRow(ctx, memberQuery, memberID).Scan(
-		&id, &accountNo, &name, &email, &phone, &nid, &status, &createdAt,
-		&savingsBalance, &activeLoan, &totalDeposited, &totalWithdrawn, &address, &isGuarantor,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrMemberNotFound
+	var minDepositRequired, maxLoanMultiplier int64
+
+	pendingWithdrawals := make([]map[string]interface{}, 0)
+	var pendingErr error
+
+	transactions := make([]map[string]interface{}, 0)
+	var txnErr error
+
+	loans := make([]map[string]interface{}, 0)
+	var loanErr error
+
+	documents := make([]map[string]interface{}, 0)
+	var docErr error
+
+	var wg sync.WaitGroup
+	wg.Add(6)
+
+	go func() {
+		defer wg.Done()
+		err := r.db.QueryRow(ctx, memberQuery, memberID).Scan(
+			&id, &accountNo, &name, &email, &phone, &nid, &status, &createdAt,
+			&savingsBalance, &activeLoan, &totalDeposited, &totalWithdrawn, &address, &isGuarantor,
+		)
+		if errors.Is(err, pgx.ErrNoRows) {
+			memberErr = ErrMemberNotFound
+		} else if err != nil {
+			memberErr = fmt.Errorf("load member detail: %w", err)
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		minDepositRequired, maxLoanMultiplier, _ = r.getLoanPolicy(ctx)
+	}()
+
+	go func() {
+		defer wg.Done()
+		pendingRows, err := r.db.Query(ctx, pendingWithdrawalQuery, memberID)
+		if err != nil {
+			pendingErr = err
+			return
+		}
+		defer pendingRows.Close()
+
+		for pendingRows.Next() {
+			var requestID, requestStatus string
+			var requestAmount int64
+			var requestedAt time.Time
+			if err := pendingRows.Scan(&requestID, &requestAmount, &requestedAt, &requestStatus); err != nil {
+				continue
+			}
+			pendingWithdrawals = append(pendingWithdrawals, map[string]interface{}{
+				"id":          requestID,
+				"amount":      requestAmount,
+				"status":      strings.ToUpper(requestStatus),
+				"requestedAt": requestedAt.Format(time.RFC3339),
+			})
+		}
+		if err := pendingRows.Err(); err != nil {
+			pendingErr = err
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		txnRows, err := r.db.Query(ctx, txnQuery, memberID)
+		if err != nil {
+			txnErr = err
+			return
+		}
+		defer txnRows.Close()
+
+		for txnRows.Next() {
+			var txnID, txnType, txnStatus, notes string
+			var amount, balanceAfter int64
+			var txnCreatedAt time.Time
+			if err := txnRows.Scan(&txnID, &txnType, &amount, &balanceAfter, &txnStatus, &txnCreatedAt, &notes); err != nil {
+				continue
+			}
+			transactions = append(transactions, map[string]interface{}{
+				"id":           txnID,
+				"type":         strings.ToUpper(txnType),
+				"amount":       amount,
+				"balanceAfter": balanceAfter,
+				"status":       strings.ToUpper(txnStatus),
+				"createdAt":    txnCreatedAt.Format(time.RFC3339),
+				"notes":        notes,
+			})
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		loanRows, err := r.db.Query(ctx, loanQuery, memberID)
+		if err != nil {
+			loanErr = err
+			return
+		}
+		defer loanRows.Close()
+
+		for loanRows.Next() {
+			var loanID, loanStatus string
+			var principal, remaining, installmentAmt int64
+			var totalInst, paidInst int
+			var disbursementDate, installmentStart *time.Time
+			if err := loanRows.Scan(&loanID, &principal, &remaining, &totalInst, &paidInst, &installmentAmt, &loanStatus, &disbursementDate, &installmentStart); err != nil {
+				continue
+			}
+			loan := map[string]interface{}{
+				"id":                loanID,
+				"principalAmount":   principal,
+				"remainingAmount":   remaining,
+				"totalInstallments": totalInst,
+				"paidInstallments":  paidInst,
+				"installmentAmount": installmentAmt,
+				"status":            strings.ToUpper(loanStatus),
+			}
+			if disbursementDate != nil {
+				loan["disbursementDate"] = disbursementDate.Format(time.RFC3339)
+			}
+			attachLoanSchedule(loan, loanStatus, installmentStart, totalInst, paidInst)
+			loans = append(loans, loan)
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		documentRows, err := r.db.Query(ctx, documentQuery, memberID)
+		if err != nil {
+			docErr = err
+			return
+		}
+		defer documentRows.Close()
+
+		for documentRows.Next() {
+			var docID, docType, docURL, fileName, mimeType string
+			var size int64
+			var uploadedAt time.Time
+			if err := documentRows.Scan(&docID, &docType, &docURL, &fileName, &mimeType, &size, &uploadedAt); err != nil {
+				continue
+			}
+			documents = append(documents, map[string]interface{}{
+				"id":         docID,
+				"type":       docType,
+				"url":        docURL,
+				"fileName":   fileName,
+				"mimeType":   mimeType,
+				"size":       size,
+				"uploadedAt": uploadedAt.Format(time.RFC3339),
+			})
+		}
+	}()
+
+	wg.Wait()
+
+	if memberErr != nil {
+		return nil, memberErr
 	}
-	if err != nil {
-		return nil, fmt.Errorf("load member detail: %w", err)
+	if pendingErr != nil {
+		return nil, pendingErr
+	}
+	if txnErr != nil {
+		return nil, txnErr
+	}
+	if loanErr != nil {
+		return nil, loanErr
+	}
+	if docErr != nil {
+		return nil, docErr
 	}
 
 	// Calculate loan eligibility
-	minDepositRequired, maxLoanMultiplier, _ := r.getLoanPolicy(ctx)
-	minDeposit := minDepositRequired
-	eligibility := money.EvaluateEligibility(savingsBalance, minDeposit, maxLoanMultiplier, activeLoan > 0)
+	eligibility := money.EvaluateEligibility(savingsBalance, minDepositRequired, maxLoanMultiplier, activeLoan > 0)
 	maxLoanAmount := eligibility.MaxLoanAmount
 	eligible := eligibility.Eligible
 	eligibilityReason := eligibility.Reason
@@ -365,176 +590,9 @@ func (r *UserRepository) GetMemberDetailForWorker(ctx context.Context, memberID 
 			"maxLoanAmount": maxLoanAmount,
 			"reason":        eligibilityReason,
 		},
+		"pendingWithdrawals": pendingWithdrawals,
+		"documents":          documents,
 	}
-
-	// Outstanding withdrawal requests (pre-ADR-030). They gate nothing; listed
-	// so a worker settles one instead of paying twice.
-	const pendingWithdrawalQuery = `
-		SELECT
-			t.id::text,
-			t.amount::bigint,
-			t."createdAt",
-			t.status::text
-		FROM transactions t
-		WHERE t."userId" = $1
-		  AND t.type = 'WITHDRAWAL'
-		  AND t.status IN ('PENDING', 'PROCESSED')
-		ORDER BY t."createdAt" ASC
-	`
-	pendingRows, err := r.db.Query(ctx, pendingWithdrawalQuery, memberID)
-	if err != nil {
-		return nil, err
-	}
-	defer pendingRows.Close()
-
-	pendingWithdrawals := make([]map[string]interface{}, 0)
-	for pendingRows.Next() {
-		var requestID, requestStatus string
-		var requestAmount int64
-		var requestedAt time.Time
-		if err := pendingRows.Scan(&requestID, &requestAmount, &requestedAt, &requestStatus); err != nil {
-			continue
-		}
-		pendingWithdrawals = append(pendingWithdrawals, map[string]interface{}{
-			"id":          requestID,
-			"amount":      requestAmount,
-			"status":      strings.ToUpper(requestStatus),
-			"requestedAt": requestedAt.Format(time.RFC3339),
-		})
-	}
-	if err := pendingRows.Err(); err != nil {
-		return nil, err
-	}
-	member["pendingWithdrawals"] = pendingWithdrawals
-
-	// Get recent transactions
-	const txnQuery = `
-		SELECT
-			t.id::text,
-			t.type::text,
-			t.amount::bigint,
-			COALESCE(t."savingsAfter", 0)::bigint,
-			t.status::text,
-			t."createdAt",
-			COALESCE(t.description, '')
-		FROM transactions t
-		WHERE t."userId" = $1
-		ORDER BY t."createdAt" DESC
-		LIMIT 20
-	`
-	txnRows, err := r.db.Query(ctx, txnQuery, memberID)
-	if err != nil {
-		return nil, err
-	}
-	defer txnRows.Close()
-
-	transactions := make([]map[string]interface{}, 0)
-	for txnRows.Next() {
-		var txnID, txnType, txnStatus, notes string
-		var amount, balanceAfter int64
-		var txnCreatedAt time.Time
-		if err := txnRows.Scan(&txnID, &txnType, &amount, &balanceAfter, &txnStatus, &txnCreatedAt, &notes); err != nil {
-			continue
-		}
-		transactions = append(transactions, map[string]interface{}{
-			"id":           txnID,
-			"type":         strings.ToUpper(txnType),
-			"amount":       amount,
-			"balanceAfter": balanceAfter,
-			"status":       strings.ToUpper(txnStatus),
-			"createdAt":    txnCreatedAt.Format(time.RFC3339),
-			"notes":        notes,
-		})
-	}
-
-	// Get loans
-	const loanQuery = `
-		SELECT
-			l.id::text,
-			l."principalAmount"::bigint,
-			l."remainingAmount"::bigint,
-			l."totalInstallments"::int,
-			l."paidInstallments"::int,
-			l."installmentAmount"::bigint,
-			l.status::text,
-			l."disbursementDate",
-			COALESCE(l."installmentStartDate", l."disbursementDate")
-		FROM loans l
-		WHERE l."borrowerId" = $1
-		ORDER BY l."createdAt" DESC
-		LIMIT 10
-	`
-	loanRows, err := r.db.Query(ctx, loanQuery, memberID)
-	if err != nil {
-		return nil, err
-	}
-	defer loanRows.Close()
-
-	loans := make([]map[string]interface{}, 0)
-	for loanRows.Next() {
-		var loanID, loanStatus string
-		var principal, remaining, installmentAmt int64
-		var totalInst, paidInst int
-		var disbursementDate, installmentStart *time.Time
-		if err := loanRows.Scan(&loanID, &principal, &remaining, &totalInst, &paidInst, &installmentAmt, &loanStatus, &disbursementDate, &installmentStart); err != nil {
-			continue
-		}
-		loan := map[string]interface{}{
-			"id":                loanID,
-			"principalAmount":   principal,
-			"remainingAmount":   remaining,
-			"totalInstallments": totalInst,
-			"paidInstallments":  paidInst,
-			"installmentAmount": installmentAmt,
-			"status":            strings.ToUpper(loanStatus),
-		}
-		if disbursementDate != nil {
-			loan["disbursementDate"] = disbursementDate.Format(time.RFC3339)
-		}
-		attachLoanSchedule(loan, loanStatus, installmentStart, totalInst, paidInst)
-		loans = append(loans, loan)
-	}
-
-	const documentQuery = `
-		SELECT
-			-- (userId, type) is the key; the type is the identifier (ADR-044).
-			d.type::text,
-			COALESCE(d.type, ''),
-			COALESCE(d.url, ''),
-			COALESCE(d."fileName", ''),
-			COALESCE(d."mimeType", ''),
-			COALESCE(d.size, 0)::bigint,
-			d."uploadedAt"
-		FROM documents d
-		WHERE d."userId" = $1
-		ORDER BY d."uploadedAt" ASC
-	`
-	documentRows, err := r.db.Query(ctx, documentQuery, memberID)
-	if err != nil {
-		return nil, err
-	}
-	defer documentRows.Close()
-
-	documents := make([]map[string]interface{}, 0)
-	for documentRows.Next() {
-		var docID, docType, docURL, fileName, mimeType string
-		var size int64
-		var uploadedAt time.Time
-		if err := documentRows.Scan(&docID, &docType, &docURL, &fileName, &mimeType, &size, &uploadedAt); err != nil {
-			continue
-		}
-		documents = append(documents, map[string]interface{}{
-			"id":         docID,
-			"type":       docType,
-			"url":        docURL,
-			"fileName":   fileName,
-			"mimeType":   mimeType,
-			"size":       size,
-			"uploadedAt": uploadedAt.Format(time.RFC3339),
-		})
-	}
-
-	member["documents"] = documents
 
 	return map[string]interface{}{
 		"member":       member,

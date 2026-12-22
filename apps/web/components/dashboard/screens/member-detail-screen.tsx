@@ -61,18 +61,12 @@ import { downloadDocumentFile, guessFileNameFromUrl, isImageDocument } from '@/l
 import { formatCurrency } from '@/lib/utils';
 import { fetchSettings } from '@/lib/settings-client';
 import Image from 'next/image';
-import {
-  buildReceipt,
-  buildLoanAgreement,
-  buildStatement,
-  buildMemberRegistration,
-  downloadDocumentPDF,
-  fetchOrgSettings,
-  type ReceiptData,
-  type LoanDocumentData,
-  type StatementData,
-  type MemberRegistrationData,
-} from '@/lib/documents';
+import type {
+  ReceiptData,
+  LoanDocumentData,
+  StatementData,
+  MemberRegistrationData,
+} from '@/lib/documents/types';
 
 interface MemberDetails {
   id: string;
@@ -205,73 +199,114 @@ export default function MemberDetailScreen() {
   } | null>(null);
   const [previewDocument, setPreviewDocument] = useState<MemberDocument | null>(null);
   const [downloadingDocumentId, setDownloadingDocumentId] = useState<string | null>(null);
+  const [downloadingPdfKey, setDownloadingPdfKey] = useState<string | null>(null);
+  const downloadingPdfRef = useRef<string | null>(null);
 
   const handlePrintReceipt = async (tx: Transaction) => {
     if (!member) return;
-    const orgSettings = await fetchOrgSettings();
-    
-    const receiptData: ReceiptData = {
-      receiptNumber: tx.id,
-      type: tx.type,
-      amount: tx.amount,
-      date: tx.createdAt,
-      memberName: member.name,
-      accountNo: member.accountNo || member.uid || 'N/A',
-      memberPhone: member.phone,
-      balanceAfter: tx.balanceAfter,
-      notes: tx.notes,
-    };
-    
-    const html = buildReceipt(receiptData, orgSettings);
-    await downloadDocumentPDF(html);
+    const key = `receipt:${tx.id}`;
+    if (downloadingPdfRef.current === key) return;
+    downloadingPdfRef.current = key;
+    setDownloadingPdfKey(key);
+    try {
+      const { buildReceipt, downloadDocumentPDF, fetchOrgSettings } =
+        await import('@/lib/documents');
+      const orgSettings = await fetchOrgSettings();
+      
+      const receiptData: ReceiptData = {
+        receiptNumber: tx.id,
+        type: tx.type,
+        amount: tx.amount,
+        date: tx.createdAt,
+        memberName: member.name,
+        accountNo: member.accountNo || member.uid || 'N/A',
+        memberPhone: member.phone,
+        balanceAfter: tx.balanceAfter,
+        notes: tx.notes,
+      };
+      
+      const html = buildReceipt(receiptData, orgSettings);
+      await downloadDocumentPDF(html);
+    } catch (err) {
+      console.error('Failed to download receipt:', err);
+    } finally {
+      downloadingPdfRef.current = null;
+      setDownloadingPdfKey((current) => (current === key ? null : current));
+    }
   };
 
   const handlePrintLoanDocument = async (loan: Loan) => {
     if (!member) return;
-    const orgSettings = await fetchOrgSettings();
-    
-    const loanData: LoanDocumentData = {
-      loanNumber: loan.id,
-      memberName: member.name,
-      accountNo: member.accountNo || member.uid || 'N/A',
-      memberPhone: member.phone,
-      memberAddress: member.address,
-      principalAmount: loan.principalAmount,
-      totalInstallments: loan.totalInstallments,
-      installmentAmount: loan.installmentAmount,
-      disbursementDate: loan.disbursementDate,
-    };
-    
-    const html = buildLoanAgreement(loanData, orgSettings);
-    await downloadDocumentPDF(html);
+    const key = `loan:${loan.id}`;
+    if (downloadingPdfRef.current === key) return;
+    downloadingPdfRef.current = key;
+    setDownloadingPdfKey(key);
+    try {
+      const { buildLoanAgreement, downloadDocumentPDF, fetchOrgSettings } =
+        await import('@/lib/documents');
+      const orgSettings = await fetchOrgSettings();
+      
+      const loanData: LoanDocumentData = {
+        loanNumber: loan.id,
+        memberName: member.name,
+        accountNo: member.accountNo || member.uid || 'N/A',
+        memberPhone: member.phone,
+        memberAddress: member.address,
+        principalAmount: loan.principalAmount,
+        totalInstallments: loan.totalInstallments,
+        installmentAmount: loan.installmentAmount,
+        disbursementDate: loan.disbursementDate,
+      };
+      
+      const html = buildLoanAgreement(loanData, orgSettings);
+      await downloadDocumentPDF(html);
+    } catch (err) {
+      console.error('Failed to download loan document:', err);
+    } finally {
+      downloadingPdfRef.current = null;
+      setDownloadingPdfKey((current) => (current === key ? null : current));
+    }
   };
 
   const handlePrintStatement = async () => {
     if (!member) return;
-    const orgSettings = await fetchOrgSettings();
-    
-    const statementData: StatementData = {
-      memberName: member.name,
-      accountNo: member.accountNo || member.uid || 'N/A',
-      memberPhone: member.phone,
-      periodStart: new Date(new Date().setMonth(new Date().getMonth() - 3)).toISOString(),
-      periodEnd: new Date().toISOString(),
-      openingBalance: Math.round((member.currentDeposit - member.totalDeposited + member.totalWithdrawn)),
-      closingBalance: Math.round(member.currentDeposit),
-      totalDeposits: Math.round(member.totalDeposited),
-      totalWithdrawals: Math.round(member.totalWithdrawn),
-      transactions: transactions.map(tx => ({
-        date: tx.createdAt,
-        type: tx.type,
-        amount: Math.round(tx.amount),
-        balance: Math.round(tx.balanceAfter),
-        description: tx.notes,
-        receiptNumber: tx.id,
-      })),
-    };
-    
-    const html = buildStatement(statementData, orgSettings);
-    await downloadDocumentPDF(html);
+    const key = 'statement';
+    if (downloadingPdfRef.current === key) return;
+    downloadingPdfRef.current = key;
+    setDownloadingPdfKey(key);
+    try {
+      const { buildStatement, downloadDocumentPDF, fetchOrgSettings } =
+        await import('@/lib/documents');
+      const orgSettings = await fetchOrgSettings();
+      
+      const statementData: StatementData = {
+        memberName: member.name,
+        accountNo: member.accountNo || member.uid || 'N/A',
+        memberPhone: member.phone,
+        periodStart: new Date(new Date().setMonth(new Date().getMonth() - 3)).toISOString(),
+        periodEnd: new Date().toISOString(),
+        openingBalance: Math.round((member.currentDeposit - member.totalDeposited + member.totalWithdrawn)),
+        closingBalance: Math.round(member.currentDeposit),
+        totalDeposits: Math.round(member.totalDeposited),
+        totalWithdrawals: Math.round(member.totalWithdrawn),
+        transactions: transactions.map(tx => ({
+          date: tx.createdAt,
+          type: tx.type,
+          amount: Math.round(tx.amount),
+          balance: Math.round(tx.balanceAfter),
+          description: tx.notes,
+          receiptNumber: tx.id,
+        })),
+      };
+      
+      const html = buildStatement(statementData, orgSettings);
+      await downloadDocumentPDF(html);
+    } catch (err) {
+      console.error('Failed to download statement:', err);
+    } finally {
+      downloadingPdfRef.current = null;
+      setDownloadingPdfKey((current) => (current === key ? null : current));
+    }
   };
 
   const handleDownloadRegistrationPdf = async () => {
@@ -281,14 +316,18 @@ export default function MemberDetailScreen() {
     setRegPdfError(null);
     try {
       const token = typeof window !== 'undefined' ? localStorage.getItem('hn_access_token') : null;
-      const [response, orgSettings] = await Promise.all([
-        fetch(`/api/v1/admin/members/${encodeURIComponent(memberUserId)}/registration`, {
-          method: 'GET',
-          cache: 'no-store',
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-        }),
-        fetchOrgSettings(),
-      ]);
+      const [response, { buildMemberRegistration, downloadDocumentPDF, orgSettings }] =
+        await Promise.all([
+          fetch(`/api/v1/admin/members/${encodeURIComponent(memberUserId)}/registration`, {
+            method: 'GET',
+            cache: 'no-store',
+            headers: token ? { Authorization: `Bearer ${token}` } : {},
+          }),
+          import('@/lib/documents').then(async (m) => ({
+            ...m,
+            orgSettings: await m.fetchOrgSettings(),
+          })),
+        ]);
       const payload = (await response.json().catch(() => null)) as {
         ok?: boolean;
         error?: string;
@@ -920,8 +959,17 @@ export default function MemberDetailScreen() {
               ) : (
                 <>
                   <div className="flex justify-end mb-4">
-                    <Button variant="outline" size="sm" onClick={() => void handlePrintStatement()}>
-                      <Download className="h-4 w-4 mr-2" />
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={downloadingPdfKey === 'statement'}
+                      onClick={() => void handlePrintStatement()}
+                    >
+                      {downloadingPdfKey === 'statement' ? (
+                        <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                      ) : (
+                        <Download className="h-4 w-4 mr-2" />
+                      )}
                       {locale === 'bn' ? 'স্টেটমেন্ট ডাউনলোড' : 'Download Statement'}
                     </Button>
                   </div>
@@ -949,8 +997,19 @@ export default function MemberDetailScreen() {
                                   </p>
                                   {getStatusBadge(tx.status)}
                                 </div>
-                                <Button variant="ghost" size="icon" onClick={() => void handlePrintReceipt(tx)} title={locale === 'bn' ? 'রশিদ ডাউনলোড' : 'Download Receipt'}>
-                                  <Download className="h-4 w-4" />
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  disabled={downloadingPdfKey === `receipt:${tx.id}`}
+                                  onClick={() => void handlePrintReceipt(tx)}
+                                  title={locale === 'bn' ? 'রশিদ ডাউনলোড' : 'Download Receipt'}
+                                  aria-label={locale === 'bn' ? 'রশিদ ডাউনলোড' : 'Download Receipt'}
+                                >
+                                  {downloadingPdfKey === `receipt:${tx.id}` ? (
+                                    <Loader2 className="h-4 w-4 animate-spin" />
+                                  ) : (
+                                    <Download className="h-4 w-4" />
+                                  )}
                                 </Button>
                               </div>
                             </>
@@ -1010,8 +1069,19 @@ export default function MemberDetailScreen() {
                               {locale === 'bn' ? 'বাড়ান' : 'Add'}
                             </Button>
                           )}
-                          <Button variant="ghost" size="icon" onClick={() => void handlePrintLoanDocument(loan)} title={locale === 'bn' ? 'ঋণ দলিল ডাউনলোড' : 'Download Loan Document'}>
-                            <Download className="h-4 w-4" />
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            disabled={downloadingPdfKey === `loan:${loan.id}`}
+                            onClick={() => void handlePrintLoanDocument(loan)}
+                            title={locale === 'bn' ? 'ঋণ দলিল ডাউনলোড' : 'Download Loan Document'}
+                            aria-label={locale === 'bn' ? 'ঋণ দলিল ডাউনলোড' : 'Download Loan Document'}
+                          >
+                            {downloadingPdfKey === `loan:${loan.id}` ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <Download className="h-4 w-4" />
+                            )}
                           </Button>
                         </div>
                       </div>

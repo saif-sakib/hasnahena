@@ -358,6 +358,57 @@ func (s *AuthService) ValidateToken(ctx context.Context, tokenString string) (jw
 	return claims, nil
 }
 
+// AuthenticateActiveRequest validates signature, claims, revocation, active status,
+// and live role match in one database query for authenticated API requests.
+func (s *AuthService) AuthenticateActiveRequest(ctx context.Context, tokenString string) (string, string, error) {
+	claims, err := s.ParseAccessToken(tokenString)
+	if err != nil {
+		return "", "", err
+	}
+
+	subValue, ok := claims["sub"]
+	if !ok {
+		return "", "", ErrInvalidToken
+	}
+	userID, ok := subValue.(string)
+	if !ok || strings.TrimSpace(userID) == "" {
+		return "", "", ErrInvalidToken
+	}
+
+	roleValue, ok := claims["role"]
+	if !ok {
+		return "", "", ErrInvalidToken
+	}
+	claimedRoleRaw, ok := roleValue.(string)
+	if !ok || strings.TrimSpace(claimedRoleRaw) == "" {
+		return "", "", ErrInvalidToken
+	}
+	claimedRole := strings.ToUpper(strings.TrimSpace(claimedRoleRaw))
+
+	iat, _ := claims["iat"].(float64)
+	checkIssuedAt := iat > 0
+	var issuedAt time.Time
+	if checkIssuedAt {
+		issuedAt = time.UnixMilli(int64(math.Round(iat * 1000)))
+	}
+
+	dbRole, dbStatus, revoked, err := s.security.VerifyActiveSession(ctx, userID, tokenString, issuedAt, checkIssuedAt)
+	if err != nil {
+		return "", "", err
+	}
+	if revoked {
+		return "", "", ErrTokenRevoked
+	}
+	if dbStatus != "ACTIVE" {
+		return "", "", ErrUserInactive
+	}
+	if dbRole != claimedRole {
+		return "", "", ErrInvalidToken
+	}
+
+	return userID, dbRole, nil
+}
+
 // ForgotPassword issues a reset link and returns nil for every outcome, so
 // the reply never reveals who is a member (WO-88, ADR-032).
 func (s *AuthService) ForgotPassword(ctx context.Context, identifier string, locale string, userIP string) error {

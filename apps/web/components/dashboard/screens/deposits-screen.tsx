@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import {
   ArrowDownLeft,
@@ -22,7 +22,6 @@ import {
 } from '@/components/ui/dialog';
 import { useApi } from '@/lib/use-api';
 import { formatCurrency } from '@/lib/utils';
-import { buildReceipt, downloadDocumentPDF, fetchOrgSettings } from '@/lib/documents';
 import { useDashboardRole } from '@/components/dashboard/role';
 import { MoneyActionDialog, type MoneyAction } from '@/components/dashboard/money-actions';
 
@@ -147,8 +146,16 @@ export default function DepositsScreen() {
     .reduce((sum, p) => sum + p.amount, 0);
   const pendingCount = postings.filter((p) => p.status === 'PENDING').length;
 
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const downloadingRef = useRef<string | null>(null);
+
   const handleDownloadReceipt = async (p: Posting) => {
+    if (downloadingRef.current === p.id) return;
+    downloadingRef.current = p.id;
+    setDownloadingId(p.id);
     try {
+      const { buildReceipt, downloadDocumentPDF, fetchOrgSettings } =
+        await import('@/lib/documents');
       const orgSettings = await fetchOrgSettings();
       await downloadDocumentPDF(
         buildReceipt(
@@ -168,6 +175,9 @@ export default function DepositsScreen() {
       );
     } catch (error) {
       console.error('Failed to download receipt:', error);
+    } finally {
+      downloadingRef.current = null;
+      setDownloadingId((current) => (current === p.id ? null : current));
     }
   };
 
@@ -394,10 +404,16 @@ export default function DepositsScreen() {
                     <div className="flex items-center gap-2 justify-end">
                       <button
                         onClick={() => void handleDownloadReceipt(p)}
-                        className="text-blue-600 hover:text-blue-800"
+                        disabled={downloadingId === p.id}
+                        className="text-blue-600 hover:text-blue-800 disabled:opacity-50"
                         title={locale === 'bn' ? 'রশিদ ডাউনলোড' : 'Download Receipt'}
+                        aria-label={locale === 'bn' ? 'রশিদ ডাউনলোড' : 'Download Receipt'}
                       >
-                        <Download className="h-4 w-4" />
+                        {downloadingId === p.id ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Download className="h-4 w-4" />
+                        )}
                       </button>
                       <button
                         onClick={() => {

@@ -43,16 +43,16 @@ Uploads are server-side (Next route handlers and server actions), compressed in 
 
 ## DNS (Cloudflare)
 
-Nameservers `suzanne`/`venkat.ns.cloudflare.com`; all three hostnames proxied (verified 2026-09-03).
+Nameservers `suzanne`/`venkat.ns.cloudflare.com`; `@` and `www` are DNS-only directly to Vercel, while `api` stays proxied (updated after observing multi-second cross-region proxy stalls when Cloudflare proxied `www` in front of Vercel's `sin1` edge).
 
 | Type | Host | Points at | Proxied |
 |---|---|---|---|
-| A/CNAME | `@` | Vercel | ✅ |
-| CNAME | `www` | Vercel | ✅ |
+| A/CNAME | `@` | Vercel | ❌ (DNS only) |
+| CNAME | `www` | Vercel | ❌ (DNS only) |
 | CNAME | `api` | `hasnahena-api.onrender.com` | ✅ |
 | MX | `@` | `route1-3.mx.cloudflare.net` (Email Routing) | — |
 
-Consequences: Cloudflare's TLS/WAF/bot settings reach the API too (so Bot Fight Mode stays off — it would challenge the uptime monitor and Vercel's server-to-server calls); minimum TLS is 1.2; and there is an extra proxy hop in front of the API.
+Consequences: Cloudflare's TLS/WAF/bot settings reach the API (so Bot Fight Mode stays off — it would challenge the uptime monitor and Vercel's server-to-server calls); minimum TLS is 1.2; and there is an extra proxy hop in front of the API. For the website (`@`/`www`), Vercel serves TLS and routes traffic directly to `sin1` without an intermediate Cloudflare proxy hop.
 
 **Client addresses** (ADR-019, ADR-021). `TRUST_CLOUDFLARE_CLIENT_IP=true` makes `ClientIP` prefer `CF-Connecting-IP` (set by Cloudflare, caller copies stripped; parsed, not trusted for presence). Keep it on **only** while every route to the process passes through this zone. `TRUSTED_PROXIES=3` is the fallback: `X-Forwarded-For` arrives as origin, Cloudflare, Render, so `parts[len-3]` is the caller — verified 2026-09-03 (a direct request resolved to a Bangladeshi ISP; support requests resolve to Vercel `sin1`, as ADR-021 expects). Counting from the right is what makes caller-prepended entries harmless. Both wrong directions are silent: too low and every member behind one edge shares a rate-limit bucket and lockout; too high and forged entries are believed. Verify on a path **not** under `/v1/dashboard/support/*`.
 

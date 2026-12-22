@@ -14,7 +14,7 @@ export async function fetchOrgSettings(options?: { refresh?: boolean }): Promise
 
   try {
     // Through fetchSettings — the one browser caller of this endpoint (WO-77).
-    const data = await fetchSettings();
+    const data = await fetchSettings({ publicOnly: true });
     if (data) {
       // Both halves of the name: the letterhead prints Bengali above English.
       const orgNames = localizedSettingPair(data, 'org.name');

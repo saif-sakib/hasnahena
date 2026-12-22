@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { MaritalStatus } from '@prisma/client';
 import { useTranslations, useLocale } from 'next-intl';
 import {
@@ -14,6 +14,7 @@ import {
   Download,
   AlertCircle,
   Lock,
+  Loader2,
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -27,12 +28,6 @@ import { apiGet } from '@/lib/api';
 import { useApi, useRedirectOnUnauthorized } from '@/lib/use-api';
 import { formatCurrency } from '@/lib/utils';
 import { PasswordChangeDialog } from '@/components/ui/password-change-dialog';
-import {
-  downloadDocumentPDF,
-  buildMembershipCertificate,
-  buildStatement,
-  fetchOrgSettings,
-} from '@/lib/documents';
 
 interface UserProfile {
   accountNo: string;
@@ -158,7 +153,8 @@ export default function ProfilePage() {
     [profileData],
   );
 
-  const [isDownloadingDocument, setIsDownloadingDocument] = useState(false);
+  const [downloadingDocument, setDownloadingDocument] = useState<'statement' | 'certificate' | null>(null);
+  const downloadingDocRef = useRef<'statement' | 'certificate' | null>(null);
   // Downloading a document fails for its own reasons; kept apart from the read.
   const [documentError, setDocumentError] = useState<string | null>(null);
   const actionError = documentError ?? loadError;
@@ -184,9 +180,13 @@ export default function ProfilePage() {
   };
 
   const handleDownloadStatement = async () => {
-    setIsDownloadingDocument(true);
+    if (downloadingDocRef.current !== null) return;
+    downloadingDocRef.current = 'statement';
+    setDownloadingDocument('statement');
     setDocumentError(null);
     try {
+      const { buildStatement, downloadDocumentPDF, fetchOrgSettings } =
+        await import('@/lib/documents');
       const orgSettings = await fetchOrgSettings();
       const transactions = await apiGet<MemberTransaction[]>('/v1/dashboard/member/transactions');
       const statementTransactions = (transactions ?? [])
@@ -234,13 +234,19 @@ export default function ProfilePage() {
     } catch (e: any) {
       setDocumentError(e?.message ?? 'Failed to generate statement');
     } finally {
-      setIsDownloadingDocument(false);
+      downloadingDocRef.current = null;
+      setDownloadingDocument(null);
     }
   };
 
   const handleDownloadCertificate = async () => {
+    if (downloadingDocRef.current !== null) return;
+    downloadingDocRef.current = 'certificate';
+    setDownloadingDocument('certificate');
     setDocumentError(null);
     try {
+      const { buildMembershipCertificate, downloadDocumentPDF, fetchOrgSettings } =
+        await import('@/lib/documents');
       const orgSettings = await fetchOrgSettings();
       const certificateDoc = buildMembershipCertificate(
         {
@@ -255,6 +261,9 @@ export default function ProfilePage() {
       await downloadDocumentPDF(certificateDoc);
     } catch (e: any) {
       setDocumentError(e?.message ?? 'Failed to generate certificate');
+    } finally {
+      downloadingDocRef.current = null;
+      setDownloadingDocument(null);
     }
   };
 
@@ -539,18 +548,26 @@ export default function ProfilePage() {
               variant="outline"
               className="gap-2"
               onClick={() => void handleDownloadStatement()}
-              disabled={isDownloadingDocument}
+              disabled={downloadingDocument !== null}
             >
-              <Download className="h-4 w-4" />
+              {downloadingDocument === 'statement' ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Download className="h-4 w-4" />
+              )}
               {t('downloadStatement')}
             </Button>
             <Button
               variant="outline"
               className="gap-2"
               onClick={() => void handleDownloadCertificate()}
-              disabled={isDownloadingDocument}
+              disabled={downloadingDocument !== null}
             >
-              <Download className="h-4 w-4" />
+              {downloadingDocument === 'certificate' ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Download className="h-4 w-4" />
+              )}
               {locale === 'bn' ? 'সদস্যপদ সার্টিফিকেট' : 'Membership Certificate'}
             </Button>
           </div>

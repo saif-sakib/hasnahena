@@ -161,46 +161,47 @@ const systemConfigQuery = `
 	LIMIT 1
 `
 
-func (r *UserRepository) getSystemConfigInt64(ctx context.Context, key string, defaultValue int64) int64 {
-	const query = `
-		SELECT value
-		FROM system_config
-		WHERE key = $1
-		LIMIT 1
-	`
-	var raw string
-	if err := r.db.QueryRow(ctx, query, key).Scan(&raw); err != nil {
-		return defaultValue
-	}
-	parsed, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
-	if err != nil || parsed <= 0 {
-		return defaultValue
-	}
-	return parsed
-}
-
-func (r *UserRepository) getSystemConfigNonNegativeInt64(ctx context.Context, key string, defaultValue int64) int64 {
-	const query = `
-		SELECT value
-		FROM system_config
-		WHERE key = $1
-		LIMIT 1
-	`
-	var raw string
-	if err := r.db.QueryRow(ctx, query, key).Scan(&raw); err != nil {
-		return defaultValue
-	}
-	parsed, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
-	if err != nil || parsed < 0 {
-		return defaultValue
-	}
-	return parsed
-}
-
 func (r *UserRepository) getLoanPolicy(ctx context.Context) (int64, int64, int) {
-	minDepositRequired := r.getSystemConfigNonNegativeInt64(ctx, "loan.minDepositForLoan", 8000)
-	maxLoanMultiplier := r.getSystemConfigInt64(ctx, "loan.maxLoanMultiplier", 5)
-	maxInstallmentMonths := int(r.getSystemConfigInt64(ctx, "loan.maxInstallmentMonths", 24))
+	minDepositRequired := int64(8000)
+	maxLoanMultiplier := int64(5)
+	maxInstallmentMonths := 24
+
+	const query = `
+		SELECT key, value
+		FROM system_config
+		WHERE key IN ('loan.minDepositForLoan', 'loan.maxLoanMultiplier', 'loan.maxInstallmentMonths')
+	`
+	rows, err := r.db.Query(ctx, query)
+	if err != nil {
+		return minDepositRequired, maxLoanMultiplier, maxInstallmentMonths
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var key, raw string
+		if err := rows.Scan(&key, &raw); err != nil {
+			continue
+		}
+		parsed, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+		if err != nil {
+			continue
+		}
+		switch key {
+		case "loan.minDepositForLoan":
+			if parsed >= 0 {
+				minDepositRequired = parsed
+			}
+		case "loan.maxLoanMultiplier":
+			if parsed > 0 {
+				maxLoanMultiplier = parsed
+			}
+		case "loan.maxInstallmentMonths":
+			if parsed > 0 {
+				maxInstallmentMonths = int(parsed)
+			}
+		}
+	}
+
 	if maxInstallmentMonths < 1 {
 		maxInstallmentMonths = 24
 	}

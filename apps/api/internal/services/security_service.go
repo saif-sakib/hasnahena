@@ -53,6 +53,13 @@ func (s *SecurityService) IsTokenBlacklisted(ctx context.Context, token string) 
 	return count > 0, nil
 }
 
+func isRevokedByMarker(tokenIssuedAt, revokedAt time.Time, reason string) bool {
+	if reason == repositories.EmailChangeRevocationReason {
+		return !tokenIssuedAt.After(revokedAt.Truncate(time.Millisecond))
+	}
+	return tokenIssuedBeforeRevocation(tokenIssuedAt, revokedAt)
+}
+
 // The revoke-all marker is WRITTEN by UserRepository.RevokeAllUserTokens (it
 // must share a password change's transaction); it is read here.
 // IsUserTokensRevoked checks if all user tokens have been revoked
@@ -70,10 +77,57 @@ func (s *SecurityService) IsUserTokensRevoked(ctx context.Context, userID string
 		}
 		return false, err
 	}
-	if reason == repositories.EmailChangeRevocationReason {
-		return !tokenIssuedAt.After(revokedAt.Truncate(time.Millisecond)), nil
+	return isRevokedByMarker(tokenIssuedAt, revokedAt, reason), nil
+}
+
+// VerifyActiveSession checks exact-token blacklisting, user-wide revocation
+// markers, and live role/status in a single database round-trip.
+func (s *SecurityService) VerifyActiveSession(
+	ctx context.Context,
+	userID string,
+	token string,
+	tokenIssuedAt time.Time,
+	checkIssuedAt bool,
+) (role string, status string, revoked bool, err error) {
+	tokenHash := hashToken(token)
+	revocationMarker := repositories.TokenRevocationMarker(userID)
+
+	var tokenBlacklisted bool
+	var revokedAt *time.Time
+	var reason string
+
+	err = s.db.QueryRow(ctx, `
+		SELECT
+			UPPER(TRIM(u.role::text)),
+			UPPER(TRIM(u.status::text)),
+			EXISTS (
+				SELECT 1 FROM token_blacklist tb
+				WHERE tb."tokenHash" = $2 AND tb."expiresAt" > NOW()
+			) AS token_blacklisted,
+			rev."createdAt",
+			COALESCE(rev.reason, '')
+		FROM users u
+		LEFT JOIN LATERAL (
+			SELECT "createdAt", reason
+			FROM token_blacklist
+			WHERE "tokenHash" = $3 AND "expiresAt" > NOW()
+			ORDER BY "createdAt" DESC
+			LIMIT 1
+		) rev ON TRUE
+		WHERE u.id = $1
+		LIMIT 1
+	`, userID, tokenHash, revocationMarker).Scan(&role, &status, &tokenBlacklisted, &revokedAt, &reason)
+	if err != nil {
+		return "", "", false, err
 	}
-	return tokenIssuedBeforeRevocation(tokenIssuedAt, revokedAt), nil
+
+	if tokenBlacklisted {
+		return role, status, true, nil
+	}
+	if checkIssuedAt && revokedAt != nil && isRevokedByMarker(tokenIssuedAt, *revokedAt, reason) {
+		return role, status, true, nil
+	}
+	return role, status, false, nil
 }
 
 // Password changes retain the same-second carve-out for legacy tokens at first login.

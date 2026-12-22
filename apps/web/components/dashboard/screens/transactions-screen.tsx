@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import {
   Receipt,
@@ -16,12 +16,8 @@ import {
   Eye,
   Phone,
   Download,
+  Loader2,
 } from 'lucide-react';
-import {
-  buildReceipt,
-  downloadDocumentPDF,
-  fetchOrgSettings,
-} from '@/lib/documents';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -113,8 +109,16 @@ export default function TransactionsScreen() {
     });
   }, [data]);
 
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const downloadingRef = useRef<string | null>(null);
+
   const handleDownloadReceipt = async (tx: Transaction) => {
+    if (downloadingRef.current === tx.id) return;
+    downloadingRef.current = tx.id;
+    setDownloadingId(tx.id);
     try {
+      const { buildReceipt, downloadDocumentPDF, fetchOrgSettings } =
+        await import('@/lib/documents');
       const orgSettings = await fetchOrgSettings();
       const receiptDoc = buildReceipt({
         receiptNumber: tx.id,
@@ -131,6 +135,9 @@ export default function TransactionsScreen() {
       await downloadDocumentPDF(receiptDoc);
     } catch (error) {
       console.error('Failed to download receipt:', error);
+    } finally {
+      downloadingRef.current = null;
+      setDownloadingId((current) => (current === tx.id ? null : current));
     }
   };
 
@@ -459,10 +466,16 @@ export default function TransactionsScreen() {
                     <Button
                       variant="outline"
                       size="sm"
+                      disabled={downloadingId === transaction.id}
                       onClick={() => void handleDownloadReceipt(transaction)}
                       title={locale === 'bn' ? 'রশিদ ডাউনলোড' : 'Download Receipt'}
+                      aria-label={locale === 'bn' ? 'রশিদ ডাউনলোড' : 'Download Receipt'}
                     >
-                      <Download className="h-4 w-4" />
+                      {downloadingId === transaction.id ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Download className="h-4 w-4" />
+                      )}
                     </Button>
                     <Button
                       variant="outline"

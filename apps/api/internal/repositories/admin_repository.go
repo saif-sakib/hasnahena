@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -126,31 +127,6 @@ func (r *UserRepository) GetAdminDashboard(ctx context.Context) (map[string]inte
 			COALESCE((SELECT COUNT(*) FROM users WHERE role = 'MEMBER' AND status = 'ACTIVE' AND "createdAt" >= date_trunc('month', CURRENT_DATE)), 0)::bigint,
 			COALESCE((SELECT COUNT(*) FROM users WHERE role = 'MEMBER' AND status = 'ACTIVE' AND "createdAt" >= date_trunc('month', CURRENT_DATE - INTERVAL '1 month') AND "createdAt" < date_trunc('month', CURRENT_DATE)), 0)::bigint
 	`
-	var totalMembers, totalWorkers, totalDepositsPaisa, totalLoansPaisa, activeLoanCount, defaultedLoans, charityFundPaisa int64
-	var thisMonthMembers, lastMonthMembers int64
-	if err := r.db.QueryRow(ctx, query).Scan(
-		&totalMembers, &totalWorkers, &totalDepositsPaisa, &totalLoansPaisa, &activeLoanCount, &defaultedLoans, &charityFundPaisa,
-		&thisMonthMembers, &lastMonthMembers,
-	); err != nil {
-		return nil, err
-	}
-
-	// Get accurate recovery rate from GetLoanStats (uses correct formula)
-	loanStats, err := r.GetLoanStats(ctx)
-	recoveryRate := 100.0
-	if err == nil {
-		if rate, ok := loanStats["recoveryRate"].(float64); ok {
-			recoveryRate = rate
-		}
-	}
-
-	// Calculate monthly growth
-	var monthlyGrowth float64 = 0
-	if lastMonthMembers > 0 {
-		monthlyGrowth = float64(thisMonthMembers-lastMonthMembers) / float64(lastMonthMembers) * 100
-	} else if thisMonthMembers > 0 {
-		monthlyGrowth = 100
-	}
 
 	const activityQuery = `
 		SELECT action, subject_user, actor_name, event_time, entity_type
@@ -205,29 +181,80 @@ func (r *UserRepository) GetAdminDashboard(ctx context.Context) (map[string]inte
 		ORDER BY event_time DESC
 		LIMIT 12
 	`
-	rows, err := r.db.Query(ctx, activityQuery)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 
+	var totalMembers, totalWorkers, totalDepositsPaisa, totalLoansPaisa, activeLoanCount, defaultedLoans, charityFundPaisa int64
+	var thisMonthMembers, lastMonthMembers int64
+	var statsErr error
+
+	recoveryRate := 100.0
 	recentActivity := make([]map[string]interface{}, 0)
-	var idx int64 = 1
-	for rows.Next() {
-		var action, user, actorName, entityType string
-		var createdAt time.Time
-		if scanErr := rows.Scan(&action, &user, &actorName, &createdAt, &entityType); scanErr != nil {
-			continue
+	var activityErr error
+
+	var wg sync.WaitGroup
+	wg.Add(3)
+
+	go func() {
+		defer wg.Done()
+		statsErr = r.db.QueryRow(ctx, query).Scan(
+			&totalMembers, &totalWorkers, &totalDepositsPaisa, &totalLoansPaisa, &activeLoanCount, &defaultedLoans, &charityFundPaisa,
+			&thisMonthMembers, &lastMonthMembers,
+		)
+	}()
+
+	go func() {
+		defer wg.Done()
+		// Get accurate recovery rate from GetLoanStats (uses correct formula)
+		loanStats, err := r.GetLoanStats(ctx)
+		if err == nil {
+			if rate, ok := loanStats["recoveryRate"].(float64); ok {
+				recoveryRate = rate
+			}
 		}
-		recentActivity = append(recentActivity, map[string]interface{}{
-			"id":         idx,
-			"action":     action,
-			"user":       user,
-			"actorName":  actorName,
-			"entityType": entityType,
-			"time":       createdAt.Format(time.RFC3339),
-		})
-		idx++
+	}()
+
+	go func() {
+		defer wg.Done()
+		rows, err := r.db.Query(ctx, activityQuery)
+		if err != nil {
+			activityErr = err
+			return
+		}
+		defer rows.Close()
+
+		var idx int64 = 1
+		for rows.Next() {
+			var action, user, actorName, entityType string
+			var createdAt time.Time
+			if scanErr := rows.Scan(&action, &user, &actorName, &createdAt, &entityType); scanErr != nil {
+				continue
+			}
+			recentActivity = append(recentActivity, map[string]interface{}{
+				"id":         idx,
+				"action":     action,
+				"user":       user,
+				"actorName":  actorName,
+				"entityType": entityType,
+				"time":       createdAt.Format(time.RFC3339),
+			})
+			idx++
+		}
+	}()
+
+	wg.Wait()
+
+	if statsErr != nil {
+		return nil, statsErr
+	}
+	if activityErr != nil {
+		return nil, activityErr
+	}
+
+	// Calculate monthly growth
+	var monthlyGrowth float64 = 0
+	if lastMonthMembers > 0 {
+		monthlyGrowth = float64(thisMonthMembers-lastMonthMembers) / float64(lastMonthMembers) * 100
+	} else if thisMonthMembers > 0 {
+		monthlyGrowth = 100
 	}
 
 	return map[string]interface{}{
@@ -253,6 +280,84 @@ func (r *UserRepository) GetPendingApprovals(ctx context.Context, includeAdminDe
 		"withdrawalRequests":   []map[string]interface{}{},
 		"transactionRequests":  []map[string]interface{}{},
 	}
+
+	const transactionRequestQuery = `
+		SELECT
+			t.id,
+			t.type::text,
+			t.amount::bigint,
+			t.status::text,
+			t."createdAt",
+			COALESCE(u."nameEn", ''),
+			COALESCE(u."accountNo", ''),
+			COALESCE(t."externalReference", ''),
+			COALESCE(t.description, ''),
+			COALESCE(l.id, '')
+		FROM transactions t
+		JOIN users u ON u.id = t."userId"
+		LEFT JOIN loans l ON l.id = t."loanId"
+		WHERE t.status = 'PENDING'
+		  AND t.type IN ('WITHDRAWAL', 'DEPOSIT', 'LOAN_REPAYMENT')
+		ORDER BY t."createdAt" DESC
+	`
+
+	type pendingLoanRow struct {
+		id                 string
+		accountNo          string
+		memberName         string
+		memberNameBn       string
+		amount             int64
+		totalInstallments  int
+		installmentAmount  int64
+		currentDeposit     int64
+		guarantorId        string
+		guarantorName      string
+		guarantorAccountNo string
+		purpose            string
+		createdAt          time.Time
+		previousLoans      int
+		repaymentHistory   string
+	}
+
+	registrations := []map[string]interface{}{}
+	pendingLoans := []pendingLoanRow{}
+	hasPendingLoans := false
+	var maxLoanMultiplier int64 = 5
+	requests := []map[string]interface{}{}
+	hasRequests := false
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		requestRows, err := r.db.Query(ctx, transactionRequestQuery)
+		if err != nil {
+			return
+		}
+		defer requestRows.Close()
+
+		for requestRows.Next() {
+			var id, txType, status, memberName, memberID, reference, notes, loanID string
+			var amount int64
+			var createdAt time.Time
+			if err := requestRows.Scan(&id, &txType, &amount, &status, &createdAt, &memberName, &memberID, &reference, &notes, &loanID); err != nil {
+				continue
+			}
+			requests = append(requests, map[string]interface{}{
+				"id":            id,
+				"type":          strings.ToUpper(strings.TrimSpace(txType)),
+				"amount":        amount,
+				"status":        strings.ToUpper(strings.TrimSpace(status)),
+				"member":        map[string]interface{}{"name": memberName, "accountNo": memberID},
+				"requestDate":   createdAt.Format(time.RFC3339),
+				"processedDate": createdAt.Format(time.RFC3339),
+				"reference":     reference,
+				"notes":         notes,
+				"loanId":        loanID,
+			})
+		}
+		hasRequests = true
+	}()
 
 	// Get pending user registrations and loan applications (admin-only decisions).
 	if includeAdminDecisions {
@@ -315,10 +420,51 @@ func (r *UserRepository) GetPendingApprovals(ctx context.Context, includeAdminDe
 		WHERE u.status = 'PENDING' AND u.role = 'MEMBER'
 		ORDER BY u."createdAt" DESC
 	`
-		regRows, err := r.db.Query(ctx, regQuery)
-		if err == nil {
+
+		const loanQuery = `
+		SELECT
+			l.id,
+			COALESCE(u."accountNo", ''),
+			COALESCE(u."nameEn", ''),
+			COALESCE(u."nameBn", ''),
+			l."principalAmount"::bigint,
+			l."totalInstallments",
+			l."installmentAmount"::bigint,
+			COALESCE(a."savingsBalance", 0)::bigint,
+			COALESCE(g.id, ''),
+			COALESCE(g."nameEn", ''),
+			COALESCE(g."accountNo", ''),
+			COALESCE(l.purpose, ''),
+			l."createdAt",
+			COALESCE((
+				SELECT COUNT(*)::int
+				FROM loans l2
+				WHERE l2."borrowerId" = l."borrowerId" AND l2.status = 'COMPLETED'
+			), 0) as previous_loans,
+			CASE
+				WHEN COALESCE((SELECT COUNT(*) FROM loans WHERE "borrowerId" = l."borrowerId" AND status = 'DEFAULTED'), 0) > 0 THEN 'POOR'
+				WHEN COALESCE((SELECT COUNT(*) FROM loans WHERE "borrowerId" = l."borrowerId" AND status = 'COMPLETED'), 0) >= 3 THEN 'EXCELLENT'
+				WHEN COALESCE((SELECT COUNT(*) FROM loans WHERE "borrowerId" = l."borrowerId" AND status = 'COMPLETED'), 0) >= 1 THEN 'GOOD'
+				ELSE 'NONE'
+			END as repayment_history
+		FROM loans l
+		JOIN users u ON u.id = l."borrowerId"
+		JOIN accounts a ON a."userId" = u.id
+		LEFT JOIN users g ON g.id = l."guarantorId"
+		WHERE l.status = 'PENDING_APPROVAL'
+		ORDER BY l."createdAt" DESC
+	`
+
+		wg.Add(3)
+
+		go func() {
+			defer wg.Done()
+			regRows, err := r.db.Query(ctx, regQuery)
+			if err != nil {
+				return
+			}
 			defer regRows.Close()
-			registrations := []map[string]interface{}{}
+
 			for regRows.Next() {
 				var id, regAccountNo, name, nameBn, email, phone, nid, fatherName, motherName, gender, maritalStatus, bloodGroup, profession, area string
 				var permanentHouseNo, permanentRoadNo, permanentVillage, permanentUnion, permanentPoliceStation string
@@ -392,126 +538,67 @@ func (r *UserRepository) GetPendingApprovals(ctx context.Context, includeAdminDe
 					"documents":   documents,
 				})
 			}
-			result["registrationRequests"] = registrations
-		}
+		}()
 
-		// Get pending loan requests
-		const loanQuery = `
-		SELECT
-			l.id,
-			COALESCE(u."accountNo", ''),
-			COALESCE(u."nameEn", ''),
-			COALESCE(u."nameBn", ''),
-			l."principalAmount"::bigint,
-			l."totalInstallments",
-			l."installmentAmount"::bigint,
-			COALESCE(a."savingsBalance", 0)::bigint,
-			COALESCE(g.id, ''),
-			COALESCE(g."nameEn", ''),
-			COALESCE(g."accountNo", ''),
-			COALESCE(l.purpose, ''),
-			l."createdAt",
-			COALESCE((
-				SELECT COUNT(*)::int
-				FROM loans l2
-				WHERE l2."borrowerId" = l."borrowerId" AND l2.status = 'COMPLETED'
-			), 0) as previous_loans,
-			CASE
-				WHEN COALESCE((SELECT COUNT(*) FROM loans WHERE "borrowerId" = l."borrowerId" AND status = 'DEFAULTED'), 0) > 0 THEN 'POOR'
-				WHEN COALESCE((SELECT COUNT(*) FROM loans WHERE "borrowerId" = l."borrowerId" AND status = 'COMPLETED'), 0) >= 3 THEN 'EXCELLENT'
-				WHEN COALESCE((SELECT COUNT(*) FROM loans WHERE "borrowerId" = l."borrowerId" AND status = 'COMPLETED'), 0) >= 1 THEN 'GOOD'
-				ELSE 'NONE'
-			END as repayment_history
-		FROM loans l
-		JOIN users u ON u.id = l."borrowerId"
-		JOIN accounts a ON a."userId" = u.id
-		LEFT JOIN users g ON g.id = l."guarantorId"
-		WHERE l.status = 'PENDING_APPROVAL'
-		ORDER BY l."createdAt" DESC
-	`
-		loanRows, err := r.db.Query(ctx, loanQuery)
-		if err == nil {
+		go func() {
+			defer wg.Done()
+			loanRows, err := r.db.Query(ctx, loanQuery)
+			if err != nil {
+				return
+			}
 			defer loanRows.Close()
-			// Derived per row; accounts.maxLoanAmount was never kept current.
-			_, maxLoanMultiplier, _ := r.getLoanPolicy(ctx)
-			loans := []map[string]interface{}{}
+
 			for loanRows.Next() {
-				var id, accountNo, memberName, memberNameBn, guarantorId, guarantorName, guarantorAccountNo, purpose, repaymentHistory string
-				var amount, installmentAmount, currentDeposit int64
-				var createdAt time.Time
-				var totalInstallments, previousLoans int
-				if err := loanRows.Scan(&id, &accountNo, &memberName, &memberNameBn, &amount, &totalInstallments, &installmentAmount, &currentDeposit,
-					&guarantorId, &guarantorName, &guarantorAccountNo, &purpose, &createdAt, &previousLoans, &repaymentHistory); err != nil {
+				var row pendingLoanRow
+				if err := loanRows.Scan(&row.id, &row.accountNo, &row.memberName, &row.memberNameBn, &row.amount, &row.totalInstallments, &row.installmentAmount, &row.currentDeposit,
+					&row.guarantorId, &row.guarantorName, &row.guarantorAccountNo, &row.purpose, &row.createdAt, &row.previousLoans, &row.repaymentHistory); err != nil {
 					continue
 				}
-				maxEligible := money.MaxLoanAmount(currentDeposit, maxLoanMultiplier)
+				pendingLoans = append(pendingLoans, row)
+			}
+			hasPendingLoans = true
+		}()
+
+		go func() {
+			defer wg.Done()
+			// Derived per row; accounts.maxLoanAmount was never kept current.
+			_, maxLoanMultiplier, _ = r.getLoanPolicy(ctx)
+		}()
+	}
+
+	wg.Wait()
+
+	if includeAdminDecisions {
+		result["registrationRequests"] = registrations
+		if hasPendingLoans {
+			loans := []map[string]interface{}{}
+			for _, row := range pendingLoans {
+				maxEligible := money.MaxLoanAmount(row.currentDeposit, maxLoanMultiplier)
 				loans = append(loans, map[string]interface{}{
-					"id":                 id,
-					"accountNo":          accountNo,
-					"memberName":         memberName,
-					"memberNameBn":       memberNameBn,
-					"requestedAmount":    amount,
-					"totalInstallments":  totalInstallments,
-					"installmentAmount":  installmentAmount,
-					"currentDeposit":     currentDeposit,
+					"id":                 row.id,
+					"accountNo":          row.accountNo,
+					"memberName":         row.memberName,
+					"memberNameBn":       row.memberNameBn,
+					"requestedAmount":    row.amount,
+					"totalInstallments":  row.totalInstallments,
+					"installmentAmount":  row.installmentAmount,
+					"currentDeposit":     row.currentDeposit,
 					"maxEligible":        maxEligible,
-					"guarantorId":        guarantorId,
-					"guarantorName":      guarantorName,
-					"guarantorAccountNo": guarantorAccountNo,
-					"guarantorApproved":  guarantorId != "",
-					"purpose":            purpose,
-					"requestDate":        createdAt.Format(time.RFC3339),
-					"previousLoans":      previousLoans,
-					"repaymentHistory":   repaymentHistory,
+					"guarantorId":        row.guarantorId,
+					"guarantorName":      row.guarantorName,
+					"guarantorAccountNo": row.guarantorAccountNo,
+					"guarantorApproved":  row.guarantorId != "",
+					"purpose":            row.purpose,
+					"requestDate":        row.createdAt.Format(time.RFC3339),
+					"previousLoans":      row.previousLoans,
+					"repaymentHistory":   row.repaymentHistory,
 				})
 			}
 			result["loanRequests"] = loans
 		}
 	}
 
-	const transactionRequestQuery = `
-		SELECT
-			t.id,
-			t.type::text,
-			t.amount::bigint,
-			t.status::text,
-			t."createdAt",
-			COALESCE(u."nameEn", ''),
-			COALESCE(u."accountNo", ''),
-			COALESCE(t."externalReference", ''),
-			COALESCE(t.description, ''),
-			COALESCE(l.id, '')
-		FROM transactions t
-		JOIN users u ON u.id = t."userId"
-		LEFT JOIN loans l ON l.id = t."loanId"
-		WHERE t.status = 'PENDING'
-		  AND t.type IN ('WITHDRAWAL', 'DEPOSIT', 'LOAN_REPAYMENT')
-		ORDER BY t."createdAt" DESC
-	`
-	requestRows, err := r.db.Query(ctx, transactionRequestQuery)
-	if err == nil {
-		defer requestRows.Close()
-		requests := []map[string]interface{}{}
-		for requestRows.Next() {
-			var id, txType, status, memberName, memberID, reference, notes, loanID string
-			var amount int64
-			var createdAt time.Time
-			if err := requestRows.Scan(&id, &txType, &amount, &status, &createdAt, &memberName, &memberID, &reference, &notes, &loanID); err != nil {
-				continue
-			}
-			requests = append(requests, map[string]interface{}{
-				"id":            id,
-				"type":          strings.ToUpper(strings.TrimSpace(txType)),
-				"amount":        amount,
-				"status":        strings.ToUpper(strings.TrimSpace(status)),
-				"member":        map[string]interface{}{"name": memberName, "accountNo": memberID},
-				"requestDate":   createdAt.Format(time.RFC3339),
-				"processedDate": createdAt.Format(time.RFC3339),
-				"reference":     reference,
-				"notes":         notes,
-				"loanId":        loanID,
-			})
-		}
+	if hasRequests {
 		result["transactionRequests"] = requests
 		result["withdrawalRequests"] = requests
 	}

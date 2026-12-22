@@ -7,9 +7,9 @@
 import { getValidatedClientToken } from '@/lib/client-auth';
 
 export async function fetchSettings(
-  init?: { cache?: RequestCache },
+  init?: { cache?: RequestCache; publicOnly?: boolean },
 ): Promise<Record<string, string> | null> {
-  const token = getValidatedClientToken();
+  const token = init?.publicOnly ? null : getValidatedClientToken();
   const response = await fetch('/api/v1/settings', {
     cache: init?.cache ?? 'no-store',
     headers: token ? { Authorization: `Bearer ${token}` } : {},

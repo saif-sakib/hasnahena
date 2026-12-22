@@ -13,7 +13,7 @@ import { fetchSettings } from '@/lib/settings-client';
 export function useDashboardBranding(): { dashboardLogo: string | undefined } {
   const { data: settings } = useSWR<Record<string, string> | null>(
     'dashboard-branding',
-    () => fetchSettings({ cache: 'default' }),
+    () => fetchSettings({ cache: 'default', publicOnly: true }),
     {
       revalidateOnFocus: false,
       revalidateOnReconnect: false,

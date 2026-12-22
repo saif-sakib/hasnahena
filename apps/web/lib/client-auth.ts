@@ -43,10 +43,28 @@ export function setClientAuthToken(token: string, expiresInSeconds?: number) {
   window.dispatchEvent(new Event('auth-change'));
 }
 
+function readCookieToken(): string | null {
+  if (typeof document === 'undefined') return null;
+  for (const part of document.cookie.split(';')) {
+    const trimmed = part.trim();
+    if (!trimmed.startsWith(`${TOKEN_KEY}=`)) continue;
+    const raw = trimmed.slice(TOKEN_KEY.length + 1).trim();
+    if (!raw) return null;
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  }
+  return null;
+}
+
 /** The stored token, or null if missing, invalid or expired. */
 export function getValidatedClientToken(): string | null {
   if (typeof window === 'undefined') return null;
-  const token = localStorage.getItem(TOKEN_KEY);
+  const stored = localStorage.getItem(TOKEN_KEY);
+  const fromCookie = !stored ? readCookieToken() : null;
+  const token = stored || fromCookie;
   if (!token) return null;
 
   const payload = parseJwtPayload<JwtPayload>(token);
@@ -59,6 +77,14 @@ export function getValidatedClientToken(): string | null {
   if (payload.exp <= now) {
     clearClientAuthState();
     return null;
+  }
+
+  if (fromCookie) {
+    try {
+      localStorage.setItem(TOKEN_KEY, token);
+    } catch {
+      // Ignore storage quota or private-mode restrictions; cookie still holds the session.
+    }
   }
 
   return token;

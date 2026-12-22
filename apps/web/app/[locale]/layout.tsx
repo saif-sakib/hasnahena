@@ -5,6 +5,7 @@ import { getMessages, setRequestLocale } from 'next-intl/server';
 import { notFound } from 'next/navigation';
 import { locales, type Locale } from '@/i18n';
 import { Toaster } from '@/components/ui/toaster';
+import { NavigationProgress } from '@/components/ui/navigation-progress';
 import {
   SITE_NAME,
   normalizeLocale,
@@ -161,6 +162,7 @@ export default async function RootLayout({
     <html lang={locale} className={`${inter.variable} ${hindSiliguri.variable}`} suppressHydrationWarning>
       <body className="font-sans antialiased min-h-screen flex flex-col">
         <NextIntlClientProvider messages={messages}>
+          <NavigationProgress />
           {children}
           <Toaster />
         </NextIntlClientProvider>
