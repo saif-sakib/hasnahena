@@ -151,7 +151,7 @@ jobs:
       # CI-06. errcheck, govet, ineffassign, staticcheck, unused — green, with no
       # nolint suppressions (`unused` catches written-but-never-called code).
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           version: v2.6.1
           working-directory: apps/api
